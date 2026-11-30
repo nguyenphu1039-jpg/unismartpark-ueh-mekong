@@ -143,9 +143,10 @@ let wasCameraPausedByModal = false;
 let wasCameraActiveBeforeModal = false;
 let APP_ROLE = "admin"; // "student" (link /) hoặc "admin" (link /admin)
 let currentAppViewMode = "admin";
-let currentStudentTab = "scan";
+let currentStudentTab = "barcode";
 let studentSelectedZoneId = "khu-a";
 let studentSelectedFreeSlotCode = null;
+let studentToastTimer = null;
 let availableCameras = [];
 let currentCameraIndex = -1;
 let currentFacingMode = "environment";
@@ -241,8 +242,10 @@ document.addEventListener("DOMContentLoaded", () => {
   updateRealTimeClock();
   setInterval(updateRealTimeClock, 1000);
 
-  // Populate available camera devices quietly if supported
-  discoverCameraDevices();
+  // Populate available camera devices quietly ONLY on Admin Portal (Student Link has no camera)
+  if (APP_ROLE === "admin") {
+    discoverCameraDevices();
+  }
 
   // Optional MSSV query param on Student Link (e.g. ?mssv=31251570287)
   const params = new URLSearchParams(window.location.search);
@@ -280,20 +283,23 @@ function updateCloudSyncBadgeUI(statusType, customText) {
 
   if (APP_ROLE === "student") {
     if (statusType === "connected") {
-      badge.className = "inline-flex items-center gap-1 text-[10px] font-bold text-emerald-200 mt-0.5";
-      dot.className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
-      txt.textContent = "🟢 Đồng bộ trực tuyến";
+      badge.className = "inline-flex items-center justify-center shrink-0";
+      badge.title = "🟢 Đồng bộ trực tuyến với Admin";
+      dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-emerald-200";
+      txt.textContent = "Đồng bộ trực tuyến";
     } else if (statusType === "syncing") {
-      badge.className = "inline-flex items-center gap-1 text-[10px] font-extrabold text-yellow-200 mt-0.5";
-      dot.className = "w-2 h-2 rounded-full bg-yellow-300 animate-ping";
-      txt.textContent = "⚡ Vừa đồng bộ!";
+      badge.className = "inline-flex items-center justify-center shrink-0";
+      badge.title = "⚡ Vừa đồng bộ dữ liệu!";
+      dot.className = "w-2.5 h-2.5 rounded-full bg-[#f26f21] animate-ping";
+      txt.textContent = "Vừa đồng bộ";
       setTimeout(() => {
         if (isMqttConnected) updateCloudSyncBadgeUI("connected");
       }, 1200);
     } else {
-      badge.className = "inline-flex items-center gap-1 text-[10px] font-bold text-amber-200 mt-0.5";
-      dot.className = "w-2 h-2 rounded-full bg-amber-400 animate-ping";
-      txt.textContent = "🟡 Đang kết nối...";
+      badge.className = "inline-flex items-center justify-center shrink-0";
+      badge.title = "🟡 Đang kết nối đồng bộ...";
+      dot.className = "w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping";
+      txt.textContent = "Đang kết nối";
     }
     return;
   }
@@ -578,17 +584,15 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
           playFeedbackBeep(true);
           speakVietnamese(ev.speechText || fallbackSpeech);
         } else if (APP_ROLE === "student" && ev.mssv === currentMobileStudentMssv) {
-          // Nếu đang ở Link Sinh viên (/) và vừa có lượt quét từ cổng Admin cho chính sinh viên đang đăng nhập -> Bật Popup vị trí đỗ xe + Phát loa
+          // Link Sinh viên (/): Hiện thông báo gọn & cập nhật trạng thái xe ngay khi cổng/Admin quét xong
           playFeedbackBeep(true);
-          speakVietnamese(ev.speechText || fallbackSpeech);
-          showScanResultModal({
-            type: isCheckIn ? "checkin" : "checkout",
-            hoTen: ev.hoTen,
-            mssv: ev.mssv,
-            bienSo: ev.bienSo,
-            slotId: ev.slotId,
-            zoneFullLabel: getFullZoneLabelWithRoofBySlotCode(ev.slotId)
-          });
+          if (isCheckIn) {
+            showStudentToast(`✔ Xác nhận vào bãi thành công - Vị trí: Ô ${ev.slotId || "A01"}`, "success");
+          } else {
+            showStudentToast(`✔ Xác nhận ra cổng thành công - Đã giải phóng Ô ${ev.slotId || ""}`, "info");
+          }
+          renderMobileStudentApp();
+          renderStudentParkingTab();
         }
       } else if (isNewUnspokenEvent) {
         // Đánh dấu gói tin retained cũ để không bao giờ đọc lại khi F5
@@ -618,7 +622,7 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
 
     if (act.type === "plate_mismatch") {
       showEmergencyStrip(act.title, act.desc);
-    } else if (act.type === "plate_match" || act.type === "slot_edit" || act.type === "reserve") {
+    } else if (act.type === "plate_match" || act.type === "slot_edit" || act.type === "reserve" || act.type === "reserve_cancel") {
       if (act.type === "plate_match") hideEmergencyStrip();
       if (APP_ROLE === "admin" && act.slotCode) {
         for (const zId of Object.keys(parkingZones)) {
@@ -632,6 +636,8 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
         }
         render20SlotGrid();
         selectSlot(act.slotCode);
+        renderKPICards();
+        renderStatsBreakdown();
       }
     } else if (act.type === "flood_on") {
       if (APP_ROLE === "student") {
@@ -2148,6 +2154,7 @@ function onBarcodeScannedSuccess(rawCode, fromLiveCamera = false) {
 
       student.trangThaiGui = "Chưa gửi";
       student.oDo = "";
+      student.gioVao = "";
       freeStudentSlot(student.mssv, targetSlotId);
 
       kpiStats.totalOut += 1;
@@ -2168,6 +2175,7 @@ function onBarcodeScannedSuccess(rawCode, fromLiveCamera = false) {
       actionLabel = "Check-in (Vào bãi)";
       const wasReserved = student.trangThaiGui === "Đặt trước";
       student.trangThaiGui = "Đang sử dụng";
+      student.gioVao = getCurrentHHMM();
 
       // Đảm bảo sinh viên có ô đỗ trong Khu A (nếu ô cũ đã bị người khác đỗ thì cấp ô trống mới)
       assignOrActivateStudentSlot(student);
@@ -3262,19 +3270,7 @@ function relocateStudentToCoveredKhuA(mssv) {
   if (APP_ROLE === "student") {
     renderStudentParkingTab();
     renderStudentNotificationsTab();
-    showScanResultModal({
-      type: "checkin",
-      customTitle: "ĐÃ CHUYỂN SANG KHU A AN TOÀN",
-      customSubtitle: "Hệ thống đã giữ chỗ mới có mái che tránh mưa ngập cho bạn",
-      customHeading: "☔ VỊ TRÍ CÓ MÁI CHE MỚI CỦA BẠN",
-      customTimeLabel: "Thời gian giữ chỗ:",
-      hideSecondaryBtn: true,
-      hoTen: stu.hoTen,
-      mssv: stu.mssv,
-      bienSo: stu.bienSo,
-      slotId: emptySlot.code,
-      zoneFullLabel: "Bãi đỗ xe Khu A - Nhà xe có mái che"
-    });
+    showStudentToast(`✔ Đã chuyển sang ô có mái che: Ô ${emptySlot.code} - Bãi đỗ xe Khu A`, "success");
   }
 
   publishCloudSyncState({
@@ -3348,42 +3344,102 @@ function onSwitchMobileStudent(mssv) {
   renderStudentNotificationsTab();
 }
 
-function switchStudentTab(tabName) {
-  const validTabs = ["scan", "parking", "card", "alerts"];
-  if (!validTabs.includes(tabName)) return;
+function showStudentToast(message, variant = "success") {
+  const toast = document.getElementById("student-checkin-toast");
+  const textEl = document.getElementById("student-checkin-toast-text");
+  if (!toast || !textEl) return;
 
-  // Tắt camera nếu người dùng rời khỏi tab Quét Mã để tiết kiệm pin và tránh quét nhầm
-  if (currentStudentTab === "scan" && tabName !== "scan" && isCameraRunning) {
-    stopCameraScanner();
+  const colorClass = variant === "info"
+    ? "bg-blue-600 text-white"
+    : variant === "neutral"
+    ? "bg-slate-700 text-white"
+    : "bg-emerald-600 text-white";
+
+  toast.className = `mx-4 mt-3 px-3.5 py-2.5 rounded-2xl ${colorClass} shadow-md flex items-center justify-between gap-2 animate-slide-up`;
+  textEl.textContent = message;
+
+  if (studentToastTimer) clearTimeout(studentToastTimer);
+  studentToastTimer = setTimeout(() => {
+    hideStudentToast();
+  }, 6000);
+
+  if (window.lucide) lucide.createIcons();
+}
+
+function hideStudentToast() {
+  const toast = document.getElementById("student-checkin-toast");
+  if (toast) toast.classList.add("hidden");
+  if (studentToastTimer) {
+    clearTimeout(studentToastTimer);
+    studentToastTimer = null;
   }
+}
 
-  currentStudentTab = tabName;
+function switchStudentTab(tabName) {
+  const aliasMap = {
+    card: "barcode",
+    scan: "barcode",
+    parking: "booking"
+  };
+  const targetTab = aliasMap[tabName] || tabName;
+  const validTabs = ["barcode", "booking", "alerts"];
+  if (!validTabs.includes(targetTab)) return;
+
+  currentStudentTab = targetTab;
 
   validTabs.forEach(t => {
     const sec = document.getElementById(`student-tab-${t}`);
     const navBtn = document.getElementById(`student-nav-${t}`);
     if (sec) {
-      if (t === tabName) sec.classList.remove("hidden");
+      if (t === targetTab) sec.classList.remove("hidden");
       else sec.classList.add("hidden");
     }
     if (navBtn) {
-      if (t === tabName) {
-        navBtn.className = "relative flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl bg-teal-50 text-[#005f69] font-extrabold text-[11px] transition";
+      if (t === targetTab) {
+        navBtn.className = "relative flex flex-col items-center justify-center py-1.5 px-2 rounded-2xl bg-teal-50 text-[#005f69] font-extrabold text-xs transition";
       } else {
-        navBtn.className = "relative flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-slate-500 hover:bg-slate-50 font-bold text-[11px] transition";
+        navBtn.className = "relative flex flex-col items-center justify-center py-1.5 px-2 rounded-2xl text-slate-500 hover:bg-slate-50 font-bold text-xs transition";
       }
     }
   });
 
-  if (tabName === "parking") {
+  // Ẩn thanh xác nhận đặt chỗ đáy màn hình nếu rời Tab Đặt chỗ
+  if (targetTab !== "booking") {
+    const confirmBar = document.getElementById("student-booking-confirm-bar");
+    if (confirmBar) confirmBar.classList.add("hidden");
+  }
+
+  if (targetTab === "booking") {
     renderStudentParkingTab();
-  } else if (tabName === "card" || tabName === "scan") {
+  } else if (targetTab === "barcode") {
     renderMobileStudentApp();
-  } else if (tabName === "alerts") {
+  } else if (targetTab === "alerts") {
     renderStudentNotificationsTab();
   }
 
   if (window.lucide) lucide.createIcons();
+}
+
+function getStudentCheckInTimeDisplay(stu) {
+  if (stu && stu.gioVao) return stu.gioVao;
+  const foundLog = activityLogs.find(l => l.mssv === (stu && stu.mssv) && l.badgeType === "in");
+  if (foundLog && foundLog.time) return foundLog.time;
+  return getCurrentHHMM();
+}
+
+function updateStudentNotifBadgeUI() {
+  const countBadge = document.getElementById("mobile-notif-count-badge");
+  const weatherAlerts = systemAlerts.filter(a => a.type === "flood" || a.type === "weather");
+  const activeFloodCount = isFloodSimActive ? Math.max(1, weatherAlerts.length) : 0;
+
+  if (countBadge) {
+    if (activeFloodCount > 0) {
+      countBadge.textContent = String(activeFloodCount);
+      countBadge.classList.remove("hidden");
+    } else {
+      countBadge.classList.add("hidden");
+    }
+  }
 }
 
 function renderMobileStudentApp() {
@@ -3397,93 +3453,92 @@ function renderMobileStudentApp() {
 
   const initials = getInitials(stu.hoTen);
 
-  // Cập nhật thanh tóm tắt nhanh ở Tab 1 (Quét Mã)
-  setTxt("student-home-avatar", initials);
-  setTxt("student-home-name", stu.hoTen);
-  setTxt("student-home-plate", stu.bienSo);
-  setTxt("student-home-model", stu.dongXe);
-  setTxt("student-home-slot-badge", stu.oDo ? `Ô ${stu.oDo}` : "Chưa có ô");
-
-  const homeStatusEl = document.getElementById("student-home-status-badge");
-
-  // Cập nhật Thẻ UEH điện tử ở Tab 3 (Thẻ UEH)
-  setTxt("mobile-student-name", stu.hoTen);
+  // Cập nhật thông tin Thẻ UEH điện tử (Tab 1: Mã vạch)
   setTxt("mobile-avatar-box", initials);
   setTxt("mobile-card-name", stu.hoTen);
   setTxt("mobile-card-mssv", stu.mssv);
-  setTxt("mobile-card-dob", stu.ngaySinh);
   setTxt("mobile-card-plate", stu.bienSo);
   setTxt("mobile-card-model", stu.dongXe);
-  setTxt("mobile-current-slot-badge", stu.oDo ? `Ô ${stu.oDo}` : "Chưa có");
 
-  const pillEl = document.getElementById("mobile-parking-status-pill");
-  const statusTxtEl = document.getElementById("mobile-current-status-text");
-
-  if (isStudentParked(stu.trangThaiGui)) {
-    if (pillEl) {
-      pillEl.textContent = "Đang sử dụng";
-      pillEl.className = "px-3 py-1 rounded-full text-xs font-extrabold bg-blue-100 text-blue-700 shadow-sm";
-    }
-    if (homeStatusEl) {
-      homeStatusEl.textContent = "Đang đỗ";
-      homeStatusEl.className = "inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700";
-    }
-    if (statusTxtEl) {
-      statusTxtEl.textContent = "Đang đỗ trong bãi";
-      statusTxtEl.className = "text-[11px] font-bold text-blue-700 truncate";
-    }
-  } else if (stu.trangThaiGui === "Đặt trước") {
-    if (pillEl) {
-      pillEl.textContent = "Đặt trước";
-      pillEl.className = "px-3 py-1 rounded-full text-xs font-extrabold bg-orange-100 text-[#f26f21] shadow-sm";
-    }
-    if (homeStatusEl) {
-      homeStatusEl.textContent = "Đặt trước";
-      homeStatusEl.className = "inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-[#f26f21]";
-    }
-    if (statusTxtEl) {
-      statusTxtEl.textContent = "Đã giữ chỗ trước";
-      statusTxtEl.className = "text-[11px] font-bold text-[#f26f21] truncate";
-    }
-  } else {
-    const outLabel = stu.trangThaiGui || "Chưa gửi";
-    if (pillEl) {
-      pillEl.textContent = outLabel;
-      pillEl.className = "px-3 py-1 rounded-full text-xs font-extrabold bg-slate-100 text-slate-600 shadow-sm";
-    }
-    if (homeStatusEl) {
-      homeStatusEl.textContent = outLabel;
-      homeStatusEl.className = "inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600";
-    }
-    if (statusTxtEl) {
-      statusTxtEl.textContent = "Chưa gửi xe trong bãi";
-      statusTxtEl.className = "text-[11px] font-bold text-slate-500 truncate";
-    }
-  }
-
-  // Render mã vạch CODE_128 sắc nét trên Tab 3
+  // Render mã vạch CODE_128 kích thước lớn, sắc nét trên nền trắng tinh
   renderSafeJsBarcode("#mobile-student-barcode", stu.mssv, {
     format: "CODE128",
+    background: "#ffffff",
     lineColor: "#000000",
-    width: 2.1,
-    height: 62,
+    width: 2.3,
+    height: 84,
     displayValue: true,
-    fontSize: 14,
+    fontSize: 16,
     fontOptions: "bold",
-    margin: 6
+    textMargin: 6,
+    margin: 10
   });
 
-  // Cập nhật trạng thái chấm đỏ thông báo mưa ngập trên thanh Bottom Nav
-  const notifDot = document.getElementById("mobile-notif-tab-badge");
-  const mobileFloodCard = document.getElementById("mobile-flood-alert-card");
-  if (notifDot) {
-    if (isFloodSimActive) notifDot.classList.remove("hidden");
-    else notifDot.classList.add("hidden");
+  // Cập nhật khung Trạng thái xe hiện tại (đồng bộ trực tuyến MQTT)
+  const statusCard = document.getElementById("student-live-status-card");
+  const statusIcon = document.getElementById("student-live-status-icon");
+  const statusMain = document.getElementById("student-live-status-main");
+  const statusSub = document.getElementById("student-live-status-sub");
+  const quickBtn = document.getElementById("student-status-quick-btn");
+
+  const slotCode = stu.oDo || "";
+  const zoneShortName = slotCode ? getZoneDisplayNameBySlotCode(slotCode) : "";
+
+  if (isStudentParked(stu.trangThaiGui) && slotCode) {
+    const checkInTime = getStudentCheckInTimeDisplay(stu);
+    if (statusCard) statusCard.className = "bg-emerald-50 rounded-2xl p-4 shadow-sm border-2 border-emerald-400 flex items-center justify-between gap-3 transition-colors";
+    if (statusIcon) {
+      statusIcon.className = "w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm";
+      statusIcon.innerHTML = `<i data-lucide="check-circle-2" class="w-6 h-6"></i>`;
+    }
+    if (statusMain) {
+      statusMain.textContent = `Đang gửi tại: Ô ${slotCode} - ${zoneShortName}`;
+      statusMain.className = "font-black text-sm text-emerald-800 leading-snug mt-0.5";
+    }
+    if (statusSub) {
+      statusSub.textContent = `Giờ vào bãi: ${checkInTime}`;
+      statusSub.className = "text-xs font-bold text-emerald-700 mt-0.5";
+    }
+    if (quickBtn) quickBtn.classList.add("hidden");
+  } else if (stu.trangThaiGui === "Đặt trước" && slotCode) {
+    if (statusCard) statusCard.className = "bg-orange-50 rounded-2xl p-4 shadow-sm border-2 border-[#f26f21]/60 flex items-center justify-between gap-3 transition-colors";
+    if (statusIcon) {
+      statusIcon.className = "w-11 h-11 rounded-2xl bg-[#f26f21] text-white flex items-center justify-center shrink-0 shadow-sm";
+      statusIcon.innerHTML = `<i data-lucide="calendar-check-2" class="w-5 h-5"></i>`;
+    }
+    if (statusMain) {
+      statusMain.textContent = `Đã đặt trước: Ô ${slotCode} - ${zoneShortName}`;
+      statusMain.className = "font-black text-sm text-[#c2410c] leading-snug mt-0.5";
+    }
+    if (statusSub) {
+      statusSub.textContent = "Đưa mã vạch ở trên vào cổng để nhận chỗ";
+      statusSub.className = "text-xs font-semibold text-orange-700/90 mt-0.5";
+    }
+    if (quickBtn) {
+      quickBtn.textContent = "Xem chỗ →";
+      quickBtn.classList.remove("hidden");
+    }
+  } else {
+    if (statusCard) statusCard.className = "bg-white rounded-2xl p-4 shadow-sm border border-slate-200/90 flex items-center justify-between gap-3 transition-colors";
+    if (statusIcon) {
+      statusIcon.className = "w-11 h-11 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0";
+      statusIcon.innerHTML = `<i data-lucide="bike" class="w-5 h-5"></i>`;
+    }
+    if (statusMain) {
+      statusMain.textContent = "Xe đang ngoài bãi";
+      statusMain.className = "font-extrabold text-sm text-slate-800 leading-snug mt-0.5";
+    }
+    if (statusSub) {
+      statusSub.textContent = "Sẵn sàng gửi xe hoặc đặt chỗ trước";
+      statusSub.className = "text-xs font-semibold text-slate-500 mt-0.5";
+    }
+    if (quickBtn) {
+      quickBtn.textContent = "Đặt chỗ →";
+      quickBtn.classList.remove("hidden");
+    }
   }
-  if (mobileFloodCard) {
-    if (isFloodSimActive) mobileFloodCard.classList.remove("hidden");
-    else mobileFloodCard.classList.add("hidden");
-  }
+
+  updateStudentNotifBadgeUI();
 
   if (window.lucide) lucide.createIcons();
 }
@@ -3493,10 +3548,30 @@ function renderStudentParkingTab() {
   const gridEl = document.getElementById("student-parking-grid");
   if (!zoneSelect || !gridEl) return;
 
-  // Populate 7 UEH Mekong zones
-  zoneSelect.innerHTML = PARKING_ZONES_META.map(z =>
-    `<option value="${z.id}" ${z.id === studentSelectedZoneId ? "selected" : ""}>🅿️ ${z.name}</option>`
-  ).join("");
+  const stu = students.find(s => s.mssv === currentMobileStudentMssv) || students[0];
+
+  // Thẻ vị trí đang giữ chỗ + Nút [Hủy đặt chỗ]
+  const activeBookingCard = document.getElementById("student-active-booking-card");
+  const reservedSlotInfoEl = document.getElementById("student-reserved-slot-info");
+  if (activeBookingCard) {
+    if (stu && stu.trangThaiGui === "Đặt trước" && stu.oDo) {
+      activeBookingCard.classList.remove("hidden");
+      if (reservedSlotInfoEl) {
+        reservedSlotInfoEl.textContent = `Ô ${stu.oDo} • ${getZoneDisplayNameBySlotCode(stu.oDo)}`;
+      }
+    } else {
+      activeBookingCard.classList.add("hidden");
+    }
+  }
+
+  // Dropdown 7 bãi xe kèm nhãn Có mái che / Ngoài trời & số ô trống trực tuyến
+  zoneSelect.innerHTML = PARKING_ZONES_META.map(z => {
+    const zSlots = parkingZones[z.id] || [];
+    const freeCnt = zSlots.filter(s => s.status === "free").length;
+    const roofTxt = z.roofType === "indoor" ? "Có mái che" : "Ngoài trời";
+    const cleanName = z.name.replace(/\s*\(.*?\)\s*/g, "").trim();
+    return `<option value="${z.id}" ${z.id === studentSelectedZoneId ? "selected" : ""}>${cleanName} (${roofTxt} • Trống ${freeCnt}/${zSlots.length})</option>`;
+  }).join("");
 
   const zoneMeta = PARKING_ZONES_META.find(z => z.id === studentSelectedZoneId) || PARKING_ZONES_META[0];
   const slots = parkingZones[zoneMeta.id] || [];
@@ -3507,14 +3582,14 @@ function renderStudentParkingTab() {
 
   if (roofBadge) {
     if (isFloodSimActive && zoneMeta.floodRisk) {
-      roofBadge.textContent = "⚠️ Nguy cơ ngập";
-      roofBadge.className = "px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-red-600 text-white animate-pulse";
+      roofBadge.textContent = "⚠️ Ngoài trời • Nguy cơ ngập";
+      roofBadge.className = "px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold bg-red-600 text-white animate-pulse";
     } else if (zoneMeta.roofType === "indoor") {
       roofBadge.textContent = "🏠 Có mái che";
-      roofBadge.className = "px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-[#005f69] text-white";
+      roofBadge.className = "px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold bg-[#005f69] text-white";
     } else {
       roofBadge.textContent = "☀️ Ngoài trời";
-      roofBadge.className = "px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-[#f26f21] text-white";
+      roofBadge.className = "px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold bg-[#f26f21] text-white";
     }
   }
 
@@ -3523,7 +3598,7 @@ function renderStudentParkingTab() {
     availEl.className = freeCount > 0 ? "text-xs font-extrabold text-emerald-700" : "text-xs font-extrabold text-red-600";
   }
 
-  // Render compact mobile 20-slot grid
+  // Render sơ đồ lưới 2D 20 ô gọn gàng dễ bấm 1 tay
   gridEl.innerHTML = slots.map(slot => {
     const isPicked = studentSelectedFreeSlotCode === slot.code && slot.status === "free";
     const isMine = slot.studentMssv && slot.studentMssv === currentMobileStudentMssv;
@@ -3536,7 +3611,7 @@ function renderStudentParkingTab() {
       cardStyle = isMine
         ? "bg-blue-600 border-blue-800 text-white ring-2 ring-blue-300"
         : "bg-blue-100 border-blue-300 text-blue-800 opacity-85";
-      label = isMine ? "Xe bạn" : "Đã đỗ";
+      label = isMine ? "Xe bạn" : "Đã có xe";
     } else if (slot.status === "reserved") {
       cardStyle = isMine
         ? "bg-[#f26f21] border-orange-700 text-white ring-2 ring-orange-300"
@@ -3544,7 +3619,7 @@ function renderStudentParkingTab() {
       label = isMine ? "Bạn đặt" : "Đặt trước";
     } else if (slot.status === "unavailable") {
       cardStyle = "bg-red-100 border-red-400 text-red-700 opacity-90";
-      label = (isFloodSimActive && slot.note && slot.note.includes("ngập")) ? "Ngập" : "Khóa";
+      label = (isFloodSimActive && slot.note && slot.note.toLowerCase().includes("ngập")) ? "Ngập" : "Khóa";
       iconName = "ban";
     }
 
@@ -3555,7 +3630,7 @@ function renderStudentParkingTab() {
 
     return `
       <button type="button" onclick="onStudentTapSlot('${slot.code}')"
-              class="rounded-xl border-2 p-2 flex flex-col items-center justify-center gap-0.5 transition active:scale-95 ${cardStyle}">
+              class="rounded-xl border-2 py-2 px-1.5 flex flex-col items-center justify-center gap-0.5 transition active:scale-95 ${cardStyle}">
         <span class="text-xs font-black leading-none">${slot.code}</span>
         <i data-lucide="${iconName}" class="w-4 h-4 my-0.5"></i>
         <span class="text-[9px] font-extrabold leading-none truncate max-w-full">${label}</span>
@@ -3563,20 +3638,24 @@ function renderStudentParkingTab() {
     `;
   }).join("");
 
-  // Show or hide the big [Đặt chỗ trước ngay] booking bar
-  const bookingBar = document.getElementById("student-booking-bar");
+  // Thanh xác nhận ở đáy màn hình với 1 nút lớn [Đặt chỗ Ô ...]
+  const confirmBar = document.getElementById("student-booking-confirm-bar");
   const selectedTitle = document.getElementById("student-selected-slot-title");
+  const confirmBtn = document.getElementById("btn-confirm-student-booking");
   const pickedSlot = slots.find(s => s.code === studentSelectedFreeSlotCode && s.status === "free");
 
-  if (bookingBar) {
-    if (pickedSlot) {
-      bookingBar.classList.remove("hidden");
+  if (confirmBar) {
+    if (pickedSlot && currentStudentTab === "booking") {
+      confirmBar.classList.remove("hidden");
       if (selectedTitle) {
-        selectedTitle.textContent = `Ô ${pickedSlot.code} • ${zoneMeta.name.replace(/^\d+\.\s*/, "")}`;
+        selectedTitle.textContent = `Ô ${pickedSlot.code} • ${getZoneDisplayNameBySlotCode(pickedSlot.code)}`;
+      }
+      if (confirmBtn) {
+        confirmBtn.textContent = `Đặt chỗ Ô ${pickedSlot.code}`;
       }
     } else {
-      bookingBar.classList.add("hidden");
-      studentSelectedFreeSlotCode = null;
+      confirmBar.classList.add("hidden");
+      if (!pickedSlot) studentSelectedFreeSlotCode = null;
     }
   }
 
@@ -3615,7 +3694,7 @@ function studentBookSelectedSlotOnMap() {
   const slots = parkingZones[studentSelectedZoneId] || [];
   const slot = slots.find(s => s.code === studentSelectedFreeSlotCode);
   if (!slot || slot.status !== "free") {
-    alert("Ô đỗ này vừa có người khác chọn. Vui lòng chọn ô màu xanh lá khác!");
+    showStudentToast("Ô đỗ này không còn trống. Vui lòng chọn ô xanh lá khác!", "neutral");
     studentSelectedFreeSlotCode = null;
     renderStudentParkingTab();
     return;
@@ -3637,7 +3716,6 @@ function studentBookSelectedSlotOnMap() {
   saveDatabase();
 
   const cleanZoneName = getZoneDisplayNameBySlotCode(slot.code);
-  const fullZoneLabel = getFullZoneLabelWithRoofBySlotCode(slot.code);
 
   addActivityLog({
     vehicle: stu.loaiXe || "Xe máy",
@@ -3653,27 +3731,11 @@ function studentBookSelectedSlotOnMap() {
   const bookedCode = slot.code;
   studentSelectedFreeSlotCode = null;
 
-  const spokenSlot = formatSlotCodeForSpeech(bookedCode);
   playFeedbackBeep(true);
-  speakVietnamese(`Đã đặt chỗ trước thành công tại ô ${spokenSlot}, ${cleanZoneName}.`);
-
   renderMobileStudentApp();
   renderStudentParkingTab();
   renderStudentNotificationsTab();
-
-  showScanResultModal({
-    type: "checkin",
-    customTitle: "ĐẶT CHỖ TRƯỚC THÀNH CÔNG",
-    customSubtitle: "Ô đỗ của bạn đã được đồng bộ màu Cam lên bản đồ Admin",
-    customHeading: "🟠 VỊ TRÍ BẠN VỪA ĐẶT TRƯỚC",
-    customTimeLabel: "Thời gian đặt chỗ:",
-    hideSecondaryBtn: true,
-    hoTen: stu.hoTen,
-    mssv: stu.mssv,
-    bienSo: stu.bienSo,
-    slotId: bookedCode,
-    zoneFullLabel: fullZoneLabel
-  });
+  showStudentToast(`✔ Đã đặt chỗ Ô ${bookedCode} - ${cleanZoneName}`, "success");
 
   publishCloudSyncState({
     type: "reserve",
@@ -3682,57 +3744,97 @@ function studentBookSelectedSlotOnMap() {
   });
 }
 
+function cancelStudentReservation() {
+  unlockAudioAndSpeech();
+  const stu = students.find(s => s.mssv === currentMobileStudentMssv) || students[0];
+  if (!stu || stu.trangThaiGui !== "Đặt trước" || !stu.oDo) return;
+
+  const oldSlot = stu.oDo;
+  freeStudentSlot(stu.mssv, oldSlot);
+  stu.trangThaiGui = "Chưa gửi";
+  stu.oDo = "";
+  saveDatabase();
+
+  addActivityLog({
+    vehicle: stu.loaiXe || "Xe máy",
+    plate: stu.bienSo,
+    studentName: stu.hoTen,
+    mssv: stu.mssv,
+    slot: oldSlot,
+    status: "Hủy đặt",
+    badgeType: "out",
+    detail: `Sinh viên hủy đặt chỗ ô ${oldSlot} từ App`
+  });
+
+  playFeedbackBeep(true);
+  renderMobileStudentApp();
+  renderStudentParkingTab();
+  renderStudentNotificationsTab();
+  showStudentToast(`Đã hủy đặt chỗ Ô ${oldSlot}`, "neutral");
+
+  publishCloudSyncState({
+    type: "reserve_cancel",
+    slotCode: oldSlot,
+    studentMssv: stu.mssv
+  });
+}
+
 function renderStudentNotificationsTab() {
   const listEl = document.getElementById("student-notifications-list");
   const mobileFloodCard = document.getElementById("mobile-flood-alert-card");
-  const notifDot = document.getElementById("mobile-notif-tab-badge");
+  const weatherCard = document.getElementById("student-weather-card");
+  const weatherTemp = document.getElementById("student-weather-temp");
+  const weatherRain = document.getElementById("student-weather-rain");
+  const weatherFloodPill = document.getElementById("student-weather-flood-pill");
 
-  if (mobileFloodCard) {
-    if (isFloodSimActive) mobileFloodCard.classList.remove("hidden");
-    else mobileFloodCard.classList.add("hidden");
-  }
-  if (notifDot) {
-    if (isFloodSimActive) notifDot.classList.remove("hidden");
-    else notifDot.classList.add("hidden");
+  updateStudentNotifBadgeUI();
+
+  if (isFloodSimActive) {
+    if (weatherCard) weatherCard.className = "bg-gradient-to-br from-red-600 to-orange-600 text-white rounded-3xl p-4 shadow-md space-y-3";
+    if (weatherTemp) weatherTemp.textContent = "24°C • Mưa to";
+    if (weatherRain) weatherRain.textContent = "Khả năng mưa: 98%";
+    if (weatherFloodPill) {
+      weatherFloodPill.textContent = "⚠️ Bãi ngoài trời: Nguy cơ ngập cao";
+      weatherFloodPill.className = "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-black/25 text-yellow-200 animate-pulse";
+    }
+    if (mobileFloodCard) mobileFloodCard.classList.remove("hidden");
+  } else {
+    if (weatherCard) weatherCard.className = "bg-gradient-to-br from-[#005f69] to-[#0d3b42] text-white rounded-3xl p-4 shadow-md space-y-3";
+    if (weatherTemp) weatherTemp.textContent = "28°C";
+    if (weatherRain) weatherRain.textContent = "Khả năng mưa: 80%";
+    if (weatherFloodPill) {
+      weatherFloodPill.textContent = "Bãi ngoài trời: Bình thường";
+      weatherFloodPill.className = "inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-400/20 text-emerald-200";
+    }
+    if (mobileFloodCard) mobileFloodCard.classList.add("hidden");
   }
 
   if (!listEl) return;
 
-  const alertsHTML = systemAlerts.map(a => {
-    const isDanger = a.type === "flood" || a.type === "security" || a.title.includes("KHẨN");
-    return `
-      <div class="p-3 rounded-2xl border ${isDanger ? "bg-red-50 border-red-200" : "bg-slate-50 border-slate-200"} flex items-start gap-2.5">
-        <div class="p-2 rounded-xl ${isDanger ? "bg-red-100 text-red-600" : "bg-teal-100 text-[#005f69]"} shrink-0">
-          <i data-lucide="${a.icon || "bell"}" class="w-4 h-4"></i>
-        </div>
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center justify-between gap-2">
-            <div class="font-extrabold text-xs text-slate-900 leading-snug">${a.title}</div>
-            <span class="text-[10px] font-bold text-slate-400 shrink-0">${a.time}</span>
+  // Chỉ hiển thị cảnh báo mưa lớn & nguy cơ ngập nước (tối giản, không lẫn nhật ký quản trị)
+  const weatherAlerts = systemAlerts.filter(a => a.type === "flood" || a.type === "weather");
+  if (weatherAlerts.length === 0) {
+    listEl.innerHTML = `<div class="py-6 text-center text-xs font-semibold text-slate-400">Hiện tại thời tiết ổn định, chưa có cảnh báo mưa/ngập mới.</div>`;
+  } else {
+    listEl.innerHTML = weatherAlerts.map(a => {
+      const isDanger = a.type === "flood" || a.title.includes("KHẨN");
+      return `
+        <div class="p-3 rounded-2xl border ${isDanger ? "bg-red-50 border-red-200" : "bg-sky-50/70 border-sky-200/80"} flex items-start gap-2.5">
+          <div class="p-2 rounded-xl ${isDanger ? "bg-red-100 text-red-600" : "bg-sky-100 text-[#005f69]"} shrink-0">
+            <i data-lucide="${a.icon || "cloud-rain"}" class="w-4 h-4"></i>
           </div>
-          <p class="text-[11px] text-slate-600 mt-1 leading-relaxed">${a.desc}</p>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-extrabold text-xs text-slate-900 leading-snug">${a.title}</div>
+              <span class="text-[10px] font-bold text-slate-400 shrink-0">${a.time}</span>
+            </div>
+            <p class="text-[11px] text-slate-600 mt-1 leading-relaxed">${a.desc}</p>
+          </div>
         </div>
-      </div>
-    `;
-  }).join("");
+      `;
+    }).join("");
+  }
 
-  const myLogs = activityLogs.filter(l => l.mssv === currentMobileStudentMssv).slice(0, 5);
-  const myLogsHTML = myLogs.map(log => `
-    <div class="p-3 rounded-2xl border border-slate-200 bg-white flex items-start gap-2.5">
-      <div class="p-2 rounded-xl bg-orange-50 text-[#f26f21] shrink-0">
-        <i data-lucide="history" class="w-4 h-4"></i>
-      </div>
-      <div class="min-w-0 flex-1">
-        <div class="flex items-center justify-between gap-2">
-          <div class="font-extrabold text-xs text-slate-800">Ô ${log.slot} • ${log.status}</div>
-          <span class="text-[10px] font-bold text-slate-400">${log.time}</span>
-        </div>
-        <p class="text-[11px] text-slate-500 mt-0.5">${log.detail || ""}</p>
-      </div>
-    </div>
-  `).join("");
-
-  listEl.innerHTML = alertsHTML + (myLogsHTML ? `<div class="pt-2 text-[11px] font-extrabold text-slate-400 uppercase tracking-wider">Hoạt động gần đây của bạn</div>${myLogsHTML}` : "");
   if (window.lucide) lucide.createIcons();
 }
 

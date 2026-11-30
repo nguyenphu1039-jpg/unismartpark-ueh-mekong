@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>UEH Student Parking | UniSmartPark - UEH Mekong</title>
-  <meta name="description" content="Ứng dụng Bãi giữ xe thông minh dành cho Sinh viên UEH Mekong (UniSmartPark)" />
+  <title>UEH Smart Parking | Sinh viên UEH Mekong</title>
+  <meta name="description" content="Ứng dụng Bãi giữ xe thông minh tối giản dành cho Sinh viên UEH Mekong (UniSmartPark)" />
   <meta name="theme-color" content="#005f69" />
 
   <!-- Google Fonts -->
@@ -35,324 +35,270 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <!-- html5-qrcode (1D & 2D Barcode/QR Scanner) -->
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-
-  <!-- JsBarcode (Generate CODE_128 Student ID Barcodes) -->
+  <!-- JsBarcode (Generate Crisp CODE_128 Student ID Barcodes) -->
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
 
   <!-- MQTT over WebSockets (Real-Time Cloud Sync with Admin Portal) -->
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 
   <!-- Shared Custom Styles -->
-  <link rel="stylesheet" href="styles.css?v=20261127-2220" />
+  <link rel="stylesheet" href="styles.css?v=20261130-1315" />
 </head>
-<body data-app-role="student" class="bg-slate-100 md:bg-gradient-to-br md:from-[#0d3b42] md:via-[#005f69] md:to-slate-900 min-h-screen flex justify-center select-none">
+<body data-app-role="student" class="bg-[#f4f7f9] md:bg-gradient-to-br md:from-[#0d3b42] md:via-[#005f69] md:to-slate-900 min-h-screen flex justify-center select-none overflow-x-hidden">
 
   <!-- =====================================================================
-       MOBILE-FIRST STUDENT APP CONTAINER (FULL-SCREEN ON PHONE, PHONE FRAME ON DESKTOP)
+       MINIMALIST MOBILE-FIRST STUDENT APP SHELL (360px - 430px OPTIMIZED)
        ===================================================================== -->
-  <div class="w-full max-w-[480px] min-h-screen md:min-h-[calc(100vh-2rem)] md:my-4 bg-[#f4f7f9] md:rounded-[34px] md:shadow-2xl md:border-[5px] md:border-slate-800/90 flex flex-col relative overflow-hidden">
+  <div class="w-full max-w-[440px] min-h-screen md:min-h-[calc(100vh-2rem)] md:my-4 bg-[#f4f7f9] md:rounded-[34px] md:shadow-2xl md:border-[5px] md:border-slate-800/90 flex flex-col relative overflow-x-hidden">
 
     <!-- ===================================================================
-         STICKY TOP MOBILE HEADER (LOGO + CLOUD SYNC + QUICK STUDENT SWITCHER)
+         MINIMALIST TOP HEADER (LOGO LEFT + SYNC DOT & ACCOUNT SELECTOR RIGHT)
          =================================================================== -->
-    <header class="bg-gradient-to-r from-[#005f69] to-[#0d4a52] text-white px-3.5 pt-3 pb-3 sticky top-0 z-30 shadow-md space-y-2.5">
-      <!-- Row 1: New Horizontal Logo + Live Cloud Sync Status -->
-      <div class="flex items-center justify-between gap-2">
-        <div class="bg-white rounded-xl px-2.5 py-1 shadow-sm flex items-center shrink-0 max-w-[66%]">
-          <img
-            src="assets/logo-ueh-smart-parking.png"
-            alt="UEH University Smart Parking"
-            class="h-[32px] sm:h-[36px] w-auto max-w-full object-contain shrink-0"
-            style="mix-blend-mode: multiply;"
-          />
-        </div>
+    <header class="bg-white border-b border-slate-200/80 px-3 py-2.5 sticky top-0 z-30 shadow-[0_1px_6px_rgba(15,23,42,0.04)]">
+      <div class="flex items-center justify-between gap-2 w-full min-w-0">
+        <!-- Left: Clean Horizontal Logo (h-8) -->
+        <img
+          src="assets/logo-ueh-smart-parking.png"
+          alt="UEH University Smart Parking"
+          class="h-8 w-auto max-w-[172px] sm:max-w-[196px] object-contain shrink-0"
+          style="mix-blend-mode: multiply;"
+        />
 
-        <div id="cloud-sync-badge" class="inline-flex items-center gap-1 text-[10px] font-bold text-teal-100 shrink-0 text-right">
-          <span id="cloud-sync-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-ping shrink-0"></span>
-          <span id="cloud-sync-text">Đang kết nối...</span>
-        </div>
-      </div>
+        <!-- Right: Live Green Sync Dot + Compact Student Account Selector -->
+        <div class="flex items-center gap-1.5 min-w-0 justify-end">
+          <span id="cloud-sync-badge" class="inline-flex items-center justify-center shrink-0" title="Đang kết nối đồng bộ trực tuyến...">
+            <span id="cloud-sync-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping"></span>
+            <span id="cloud-sync-text" class="sr-only">Đang kết nối</span>
+          </span>
 
-      <!-- Row 2: Quick Student Account Selector (10 Group Members) -->
-      <div class="flex items-center gap-2 bg-white/10 rounded-xl px-2.5 py-1.5 border border-white/20">
-        <span class="text-[10px] font-extrabold uppercase tracking-wider text-teal-100 shrink-0">Sinh viên:</span>
-        <select id="mobile-student-switcher" onchange="onSwitchMobileStudent(this.value)" class="flex-1 min-w-0 bg-transparent text-white [&>option]:text-slate-900 text-xs font-extrabold focus:outline-none cursor-pointer truncate">
-          <!-- Populated with 10 group students -->
-        </select>
+          <select
+            id="mobile-student-switcher"
+            onchange="onSwitchMobileStudent(this.value)"
+            aria-label="Chọn tài khoản sinh viên"
+            class="min-w-0 max-w-[142px] sm:max-w-[170px] truncate bg-teal-50/90 hover:bg-teal-100/80 text-[#005f69] border border-teal-200 rounded-xl text-xs font-extrabold px-2.5 py-1.5 focus:outline-none focus:border-[#005f69] cursor-pointer"
+          >
+            <!-- Synced with Admin Student Database -->
+          </select>
+        </div>
       </div>
     </header>
 
     <!-- ===================================================================
-         SCROLLABLE CONTENT AREA (4 MOBILE APP TABS)
+         SLIM REAL-TIME CONFIRMATION TOAST (CHECK-IN / BOOKING / RELOCATION)
          =================================================================== -->
-    <main class="flex-1 overflow-y-auto px-4 pt-4 pb-24 space-y-4">
+    <div id="student-checkin-toast" class="hidden mx-4 mt-3 px-3.5 py-2.5 rounded-2xl bg-emerald-600 text-white shadow-md flex items-center justify-between gap-2 animate-slide-up">
+      <div class="flex items-center gap-2 min-w-0">
+        <i data-lucide="check-circle-2" class="w-4 h-4 shrink-0 text-emerald-100"></i>
+        <span id="student-checkin-toast-text" class="text-xs font-extrabold leading-snug">✔ Xác nhận vào bãi thành công</span>
+      </div>
+      <button type="button" onclick="hideStudentToast()" class="text-white/80 hover:text-white p-0.5 shrink-0" aria-label="Đóng">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+
+    <!-- ===================================================================
+         SCROLLABLE CONTENT AREA (EXACTLY 3 CLEAN TABS)
+         =================================================================== -->
+    <main class="flex-1 overflow-y-auto px-4 pt-5 pb-28 space-y-4">
 
       <!-- *****************************************************************
-           TAB 1: 📷 QUÉT MÃ CỔNG (DEFAULT TAB WHEN OPENING /)
+           TAB 1 (DEFAULT): 🪪 MÃ VẠCH (THẺ UEH + CODE-128 LỚN + TRẠNG THÁI XE)
            ***************************************************************** -->
-      <section id="student-tab-scan" class="space-y-4">
+      <section id="student-tab-barcode" class="space-y-4">
 
-        <!-- Active Student Parking Summary Strip -->
-        <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200/80 flex items-center justify-between gap-3">
-          <div class="flex items-center gap-3 min-w-0">
-            <div id="student-home-avatar" class="w-11 h-11 rounded-2xl bg-[#005f69] text-white font-black text-sm flex items-center justify-center shrink-0 shadow-sm">
-              MH
-            </div>
-            <div class="min-w-0">
-              <div id="student-home-name" class="font-extrabold text-sm text-slate-900 truncate">Hồ Thị Mỹ Hường</div>
-              <div class="text-[11px] font-semibold text-slate-500">
-                <span id="student-home-plate" class="font-mono font-bold text-[#005f69]">68A1-327.45</span> • <span id="student-home-model">VISION</span>
+        <!-- Clean Airy Electronic UEH Student Card -->
+        <div class="bg-white rounded-3xl shadow-[0_8px_28px_rgba(0,95,105,0.08)] border border-slate-200/80 overflow-hidden">
+          <!-- Minimalist UEH Brand Accent Strip -->
+          <div class="bg-gradient-to-r from-[#005f69] to-[#0d4a52] text-white px-5 py-4 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div id="mobile-avatar-box" class="w-12 h-12 rounded-2xl bg-white text-[#005f69] font-black text-base flex items-center justify-center shadow-sm shrink-0">
+                MH
+              </div>
+              <div class="min-w-0">
+                <div class="text-[10px] font-bold uppercase tracking-widest text-teal-200">Thẻ Sinh Viên UEH Mekong</div>
+                <h1 id="mobile-card-name" class="font-black text-lg leading-tight truncate mt-0.5">Hồ Thị Mỹ Hường</h1>
               </div>
             </div>
-          </div>
-          <div class="text-right shrink-0">
-            <div id="student-home-slot-badge" class="text-sm font-black text-[#f26f21]">Ô A12</div>
-            <div id="student-home-status-badge" class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-[#f26f21]">Đặt trước</div>
-          </div>
-        </div>
-
-        <!-- Scanner Card -->
-        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 space-y-3.5">
-          <div class="flex items-center justify-between">
-            <h2 class="font-extrabold text-base text-slate-900 flex items-center gap-2">
-              <i data-lucide="scan-line" class="w-5 h-5 text-[#005f69]"></i>
-              <span>Quét mã Check-in / Check-out</span>
-            </h2>
-            <span id="camera-active-indicator" class="text-[11px] font-bold text-slate-400">Sẵn sàng</span>
-          </div>
-
-          <!-- Large Viewfinder Box -->
-          <div class="scanner-frame rounded-2xl h-64 w-full flex flex-col items-center justify-center relative border-2 border-slate-200 shadow-inner">
-            <div class="scanner-corner tl"></div>
-            <div class="scanner-corner tr"></div>
-            <div class="scanner-corner bl"></div>
-            <div class="scanner-corner br"></div>
-            <div class="scanner-laser"></div>
-
-            <!-- Live Camera Feed -->
-            <div id="qr-reader" class="w-full h-full hidden"></div>
-
-            <!-- Idle Preview when Camera is off -->
-            <div id="scanner-idle-preview" class="flex flex-col items-center justify-center text-center p-4 z-10 w-full h-full bg-gradient-to-b from-slate-800/90 to-slate-900/95">
-              <div class="w-16 h-16 rounded-2xl bg-teal-500/20 border border-teal-400/40 flex items-center justify-center text-teal-300 mb-3">
-                <i data-lucide="camera" class="w-9 h-9"></i>
-              </div>
-              <div class="text-white font-extrabold text-sm">Đưa mã vạch thẻ UEH vào khung ngắm</div>
-              <p class="text-[11px] text-teal-200/90 mt-1 max-w-[240px]">
-                Camera tự động khóa ngay khi nhận diện mã để hiển thị vị trí đỗ xe của bạn.
-              </p>
-            </div>
-          </div>
-
-          <!-- Scan Status Banner -->
-          <div id="scan-status-banner" class="hidden flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-extrabold text-xs">
-            <i data-lucide="check-circle-2" class="w-4 h-4 shrink-0"></i>
-            <span id="scan-status-text">Sẵn sàng quét mã</span>
-          </div>
-
-          <!-- BIG PRIMARY BUTTON: [📷 Mở Camera Quét Mã Vạch] -->
-          <button id="btn-start-smart-cam" onclick="startSmartCameraScanner()" class="w-full py-4 px-5 rounded-2xl bg-gradient-to-r from-[#005f69] to-[#0d4a52] hover:opacity-95 text-white font-black text-base shadow-lg flex items-center justify-center gap-2.5 transition active:scale-[0.98]">
-            <span>📷 Mở Camera Quét Mã Vạch</span>
-          </button>
-
-          <!-- Secondary Controls: Switch Camera, Stop Camera, Capture Barcode Photo -->
-          <div class="grid grid-cols-2 gap-2.5">
-            <button id="btn-switch-cam-lens" onclick="switchCameraLens()" class="py-3 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 border border-slate-200 transition active:scale-95">
-              <span>🔄 Đổi Cam Trước/Sau</span>
-            </button>
-
-            <label onclick="unlockAudioAndSpeech()" class="cursor-pointer py-3 px-3 rounded-2xl bg-orange-50 hover:bg-orange-100 text-[#f26f21] font-bold text-xs flex items-center justify-center gap-1.5 border border-orange-200 transition active:scale-95">
-              <span>📸 Chụp ảnh mã vạch</span>
-              <input id="barcode-file-input" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleBarcodeImageUpload(event)" />
-            </label>
-          </div>
-
-          <!-- Camera Device Selector + Stop Button -->
-          <div class="flex items-center gap-2">
-            <select id="camera-device-select" onchange="onSelectCameraDevice(this.value)" class="flex-1 bg-slate-50 border border-slate-200 rounded-xl text-xs px-3 py-2 font-semibold text-slate-700 focus:outline-none focus:border-[#005f69]">
-              <option value="">-- Chọn ống kính Camera --</option>
-            </select>
-            <button id="btn-stop-camera" onclick="stopCameraScanner()" class="hidden bg-red-100 hover:bg-red-200 text-red-700 text-xs font-extrabold px-3.5 py-2 rounded-xl transition shrink-0">
-              ⏹️ Tắt Cam
-            </button>
-          </div>
-        </div>
-
-        <!-- Quick 1-Tap Check-in / Check-out Helper for Fast Testing -->
-        <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200/80 space-y-2.5">
-          <div class="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">⚡ Thao tác nhanh (Quét trực tiếp thẻ đang chọn)</div>
-          <div class="grid grid-cols-3 gap-2">
-            <button onclick="triggerScanFromMobileApp()" class="col-span-2 py-3 px-3 rounded-xl bg-[#f26f21] hover:bg-orange-600 text-white font-extrabold text-xs shadow-sm flex items-center justify-center gap-1.5 transition active:scale-95">
-              <i data-lucide="zap" class="w-4 h-4"></i>
-              <span>Quét thẻ của tôi ngay</span>
-            </button>
-            <button onclick="simulateStrangerScan()" class="py-3 px-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-bold text-xs transition active:scale-95">
-              Test mã lạ
-            </button>
-          </div>
-        </div>
-
-      </section>
-
-      <!-- *****************************************************************
-           TAB 2: 🅿️ BÃI XE & ĐẶT CHỖ (7 BÃI XE UEH MEKONG + ĐẶT CHỖ 1 CHẠM)
-           ***************************************************************** -->
-      <section id="student-tab-parking" class="hidden space-y-4">
-        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 space-y-3.5">
-          <div>
-            <h2 class="font-black text-base text-slate-900 flex items-center gap-2">
-              <i data-lucide="parking-square" class="w-5 h-5 text-[#005f69]"></i>
-              <span>Chọn bãi đỗ xe & Đặt chỗ trước</span>
-            </h2>
-            <p class="text-xs text-slate-500 mt-0.5">Chọn 1 trong 7 bãi xe UEH Mekong, sau đó chạm vào ô màu xanh lá (Trống) để giữ chỗ.</p>
-          </div>
-
-          <!-- Zone Dropdown Selector -->
-          <select id="student-zone-select" onchange="onStudentSelectZone(this.value)" class="w-full bg-slate-50 border-2 border-slate-200 rounded-2xl px-3.5 py-3 text-xs sm:text-sm font-extrabold text-slate-800 focus:outline-none focus:border-[#005f69]">
-            <!-- Populated with 7 UEH Mekong zones -->
-          </select>
-
-          <!-- Zone Summary Bar -->
-          <div class="flex items-center justify-between bg-teal-50/80 border border-teal-200 rounded-2xl px-3.5 py-2.5">
-            <div class="flex items-center gap-2">
-              <span id="student-zone-roof-badge" class="px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-[#005f69] text-white">Có mái che</span>
-              <span id="student-zone-avail-count" class="text-xs font-extrabold text-emerald-700">Còn 9/20 ô trống</span>
-            </div>
-            <span class="text-[11px] font-bold text-slate-500">Thời gian thực</span>
-          </div>
-
-          <!-- Compact Mobile 2D 20-Slot Grid -->
-          <div id="student-parking-grid" class="grid grid-cols-4 sm:grid-cols-5 gap-2 p-3 rounded-2xl bg-slate-100 border border-slate-200">
-            <!-- Rendered by JS -->
-          </div>
-
-          <!-- Compact Legend -->
-          <div class="flex flex-wrap items-center justify-center gap-3 text-[11px] font-bold text-slate-600">
-            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>Trống</span>
-            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-blue-600"></span>Đang sử dụng</span>
-            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#f26f21]"></span>Đặt trước</span>
-            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-red-500"></span>Ngập / Khóa</span>
-          </div>
-
-          <!-- Sticky Booking CTA Box when a Green (Free) slot is tapped -->
-          <div id="student-booking-bar" class="hidden bg-gradient-to-r from-[#fff3eb] to-orange-50 border-2 border-[#f26f21] rounded-2xl p-3.5 space-y-2.5 animate-slide-up">
-            <div class="flex items-center justify-between">
-              <div>
-                <div class="text-[11px] font-bold text-slate-500 uppercase">Vị trí bạn đang chọn</div>
-                <div id="student-selected-slot-title" class="text-base font-black text-[#005f69]">Ô A01 • Bãi đỗ xe Khu A</div>
-              </div>
-              <span class="px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-700 text-xs font-extrabold">Đang trống</span>
-            </div>
-            <button onclick="studentBookSelectedSlotOnMap()" class="w-full py-3.5 px-4 rounded-2xl bg-[#f26f21] hover:bg-orange-600 text-white font-black text-sm shadow-md flex items-center justify-center gap-2 transition active:scale-95">
-              <i data-lucide="calendar-check-2" class="w-5 h-5"></i>
-              <span>Đặt chỗ trước ngay</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <!-- *****************************************************************
-           TAB 3: 🪪 THẺ UEH (MÃ VẠCH CODE-128 THỰC TẾ)
-           ***************************************************************** -->
-      <section id="student-tab-card" class="hidden space-y-4">
-        <div class="bg-white rounded-3xl shadow-md border border-slate-200/90 overflow-hidden">
-          <!-- Card Header -->
-          <div class="bg-gradient-to-r from-[#005f69] to-[#0d3b42] text-white px-5 py-4 flex items-center justify-between">
-            <div>
-              <div class="flex items-center gap-1.5">
-                <span class="font-black text-xl tracking-tight">UEH</span>
-                <span class="font-extrabold text-xs bg-[#f26f21] px-2 py-0.5 rounded-md tracking-wider">MEKONG</span>
-              </div>
-              <div class="text-[11px] text-teal-200 font-medium mt-0.5">Thẻ Sinh Viên Điện Tử • UniSmartPark</div>
-            </div>
-            <span id="mobile-parking-status-pill" class="px-3 py-1 rounded-full text-xs font-extrabold bg-orange-100 text-[#f26f21] shadow-sm">
-              Đặt trước
+            <span class="px-2.5 py-1 rounded-xl bg-white/15 text-[10px] font-extrabold tracking-wider uppercase shrink-0">
+              CODE-128
             </span>
           </div>
 
-          <!-- Card Body -->
-          <div class="p-5 space-y-4">
-            <div class="flex items-center gap-4">
-              <div id="mobile-avatar-box" class="w-16 h-16 rounded-2xl bg-[#005f69] text-white font-black text-xl flex items-center justify-center shadow-md shrink-0">
-                MH
+          <!-- Core Student & Vehicle Info -->
+          <div class="px-5 pt-4 pb-2">
+            <div class="grid grid-cols-3 gap-2 bg-slate-50 rounded-2xl p-3 border border-slate-100 text-center">
+              <div class="min-w-0">
+                <div class="text-[10px] font-bold uppercase text-slate-400">MSSV</div>
+                <div id="mobile-card-mssv" class="font-mono font-extrabold text-xs text-slate-900 mt-0.5 truncate">31251570240</div>
               </div>
-              <div class="min-w-0 flex-1 space-y-1">
-                <h3 id="mobile-card-name" class="font-black text-lg text-slate-900 leading-tight truncate">Hồ Thị Mỹ Hường</h3>
-                <div class="text-xs font-semibold text-slate-600">MSSV: <span id="mobile-card-mssv" class="font-mono font-extrabold text-slate-900">31251570240</span></div>
-                <div class="text-xs font-semibold text-slate-600">Ngày sinh: <span id="mobile-card-dob" class="font-bold text-slate-800">08/03/2006</span></div>
+              <div class="min-w-0 border-x border-slate-200/80 px-1">
+                <div class="text-[10px] font-bold uppercase text-slate-400">Biển số xe</div>
+                <div id="mobile-card-plate" class="font-mono font-extrabold text-xs text-[#005f69] mt-0.5 truncate">68A1-327.45</div>
               </div>
-            </div>
-
-            <!-- Vehicle & Current Parking Location Details -->
-            <div class="grid grid-cols-2 gap-2.5 bg-slate-50 rounded-2xl p-3.5 border border-slate-200/80 text-xs">
-              <div>
-                <div class="text-[10px] font-bold uppercase text-slate-400">Biển số & Dòng xe</div>
-                <div id="mobile-card-plate" class="font-mono font-black text-sm text-[#005f69] mt-0.5">68A1-327.45</div>
-                <div id="mobile-card-model" class="font-bold text-slate-600">VISION</div>
-              </div>
-              <div class="text-right">
-                <div class="text-[10px] font-bold uppercase text-slate-400">Vị trí đỗ hiện tại</div>
-                <div id="mobile-current-slot-badge" class="font-black text-lg text-[#f26f21] mt-0.5">Ô A12</div>
-                <div id="mobile-current-status-text" class="text-[11px] font-bold text-slate-600 truncate">Đã giữ chỗ trước</div>
+              <div class="min-w-0">
+                <div class="text-[10px] font-bold uppercase text-slate-400">Dòng xe</div>
+                <div id="mobile-card-model" class="font-extrabold text-xs text-slate-800 mt-0.5 truncate">VISION</div>
               </div>
             </div>
+          </div>
 
-            <!-- Crisp CODE_128 Barcode rendered with JsBarcode -->
-            <div class="bg-white rounded-2xl p-4 border-2 border-dashed border-slate-300 flex flex-col items-center">
-              <svg id="mobile-student-barcode" class="w-full max-w-[300px]"></svg>
-              <span class="text-[11px] text-slate-500 font-semibold mt-1 text-center">
-                Đưa mã vạch Code-128 này vào Camera cổng hoặc thiết bị khác để quét trực tiếp
+          <!-- LARGE, HIGH-CONTRAST CODE-128 BARCODE ON PURE WHITE -->
+          <div class="px-5 pt-3 pb-5">
+            <div class="bg-white rounded-2xl py-4 px-3 border-2 border-slate-100 shadow-inner flex flex-col items-center justify-center">
+              <svg id="mobile-student-barcode" class="w-full max-w-[330px]"></svg>
+            </div>
+            <p class="text-[11px] font-medium text-slate-400 text-center mt-2.5">
+              Đưa mã vạch này trước máy quét tại cổng để vào / ra bãi nhanh chóng
+            </p>
+          </div>
+        </div>
+
+        <!-- Compact Real-Time Current Vehicle Status Card (MQTT Synced) -->
+        <div id="student-live-status-card" class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/90 flex items-center justify-between gap-3 transition-colors">
+          <div class="flex items-center gap-3 min-w-0">
+            <div id="student-live-status-icon" class="w-11 h-11 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+              <i data-lucide="bike" class="w-5 h-5"></i>
+            </div>
+            <div class="min-w-0">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Trạng thái xe hiện tại</div>
+              <div id="student-live-status-main" class="font-extrabold text-sm text-slate-800 leading-snug mt-0.5">
+                Xe đang ngoài bãi
+              </div>
+              <div id="student-live-status-sub" class="text-xs font-semibold text-slate-500 mt-0.5">
+                Sẵn sàng gửi xe hoặc đặt chỗ trước
+              </div>
+            </div>
+          </div>
+          <button
+            id="student-status-quick-btn"
+            type="button"
+            onclick="switchStudentTab('booking')"
+            class="shrink-0 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#005f69] font-extrabold text-xs transition whitespace-nowrap"
+          >
+            Đặt chỗ →
+          </button>
+        </div>
+
+      </section>
+
+      <!-- *****************************************************************
+           TAB 2: 🅿️ ĐẶT CHỖ (7 BÃI XE UEH MEKONG + CHẠM Ô + HỦY ĐẶT CHỖ)
+           ***************************************************************** -->
+      <section id="student-tab-booking" class="hidden space-y-4">
+
+        <!-- Active Reservation Card (Only shown when student currently holds a reserved slot) -->
+        <div id="student-active-booking-card" class="hidden bg-gradient-to-r from-[#fff7ed] to-orange-50 border-2 border-[#f26f21]/60 rounded-2xl p-3.5 shadow-sm flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="text-[10px] font-extrabold uppercase tracking-wider text-[#f26f21]">Đang giữ chỗ trước</div>
+            <div id="student-reserved-slot-info" class="font-black text-sm text-slate-900 mt-0.5 truncate">Ô A12 • Bãi đỗ xe Khu A</div>
+          </div>
+          <button
+            type="button"
+            onclick="cancelStudentReservation()"
+            class="shrink-0 px-3.5 py-2 rounded-xl bg-white hover:bg-red-50 text-red-600 border border-red-200 font-extrabold text-xs shadow-sm transition active:scale-95 whitespace-nowrap"
+          >
+            Hủy đặt chỗ
+          </button>
+        </div>
+
+        <!-- Main Booking Card -->
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 space-y-3.5">
+          <!-- Zone Dropdown Selector -->
+          <div class="space-y-2">
+            <label for="student-zone-select" class="block text-xs font-extrabold text-slate-700">
+              Chọn bãi đỗ xe UEH Mekong (7 khu vực)
+            </label>
+            <select
+              id="student-zone-select"
+              onchange="onStudentSelectZone(this.value)"
+              class="w-full bg-slate-50 border-2 border-slate-200 rounded-2xl px-3 py-2.5 text-xs font-extrabold text-slate-800 focus:outline-none focus:border-[#005f69] cursor-pointer"
+            >
+              <!-- Populated with 7 UEH Mekong zones + roof + available count -->
+            </select>
+
+            <!-- Zone Roof Tag + Live Available Slots -->
+            <div class="flex items-center justify-between bg-slate-50 border border-slate-200/80 rounded-2xl px-3.5 py-2">
+              <span id="student-zone-roof-badge" class="px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold bg-[#005f69] text-white">
+                🏠 Có mái che
+              </span>
+              <span id="student-zone-avail-count" class="text-xs font-extrabold text-emerald-700">
+                Còn 0/20 ô trống
               </span>
             </div>
+          </div>
 
-            <!-- Quick Actions on Card Tab -->
-            <div class="grid grid-cols-2 gap-2.5">
-              <button onclick="downloadActiveMobileStudentBarcodePNG()" class="py-3 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 transition">
-                <i data-lucide="download" class="w-4 h-4 text-[#005f69]"></i>
-                <span>Lưu ảnh Mã vạch</span>
-              </button>
-              <button onclick="switchStudentTab('scan')" class="py-3 px-3 rounded-2xl bg-[#005f69] hover:bg-[#0d4a52] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition">
-                <i data-lucide="camera" class="w-4 h-4"></i>
-                <span>Mở Camera Quét</span>
-              </button>
-            </div>
+          <!-- Compact 2D 20-Slot Grid (Thumb-friendly) -->
+          <div id="student-parking-grid" class="grid grid-cols-4 gap-2 p-2.5 rounded-2xl bg-slate-100/90 border border-slate-200/80">
+            <!-- Rendered by JS -->
+          </div>
+
+          <!-- Clean 4-State Legend -->
+          <div class="flex flex-wrap items-center justify-center gap-x-3.5 gap-y-1.5 text-[11px] font-bold text-slate-600 pt-1">
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>Trống</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-blue-600"></span>Đã có xe</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-[#f26f21]"></span>Đặt trước</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-red-500"></span>Ngập / Khóa</span>
           </div>
         </div>
       </section>
 
       <!-- *****************************************************************
-           TAB 4: 🔔 THÔNG BÁO (CẢNH BÁO MƯA NGẬP & LỊCH SỬ CÁ NHÂN)
+           TAB 3: 🌧️ THÔNG BÁO (THỜI TIẾT + CẢNH BÁO MƯA / NGẬP NƯỚC)
            ***************************************************************** -->
       <section id="student-tab-alerts" class="hidden space-y-4">
-        <!-- Active Flood Alert Banner inside Tab 4 (visible whenever flood mode is ON) -->
+
+        <!-- Compact Weather & Flood Status Card -->
+        <div id="student-weather-card" class="bg-gradient-to-br from-[#005f69] to-[#0d3b42] text-white rounded-3xl p-4 shadow-md space-y-3">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <div id="student-weather-icon-wrap" class="w-12 h-12 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+                <i data-lucide="cloud-rain" class="w-7 h-7 text-sky-200"></i>
+              </div>
+              <div>
+                <div class="text-[10px] font-bold uppercase tracking-wider text-teal-200">Thời tiết UEH Mekong</div>
+                <div id="student-weather-temp" class="text-2xl font-black leading-tight">28°C</div>
+              </div>
+            </div>
+            <div class="text-right">
+              <div id="student-weather-rain" class="text-xs font-extrabold text-sky-100">Khả năng mưa: 80%</div>
+              <div id="student-weather-flood-pill" class="inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-400/20 text-emerald-200">
+                Bãi ngoài trời: Bình thường
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Inline Emergency Flood Action Card (Shown when Admin enables Rain/Flood Alert) -->
         <div id="mobile-flood-alert-card" class="hidden bg-gradient-to-br from-red-600 to-orange-600 text-white rounded-3xl p-4 shadow-lg border-2 border-red-300 space-y-3">
           <div class="flex items-start gap-3">
             <div class="bg-white/20 p-2 rounded-xl shrink-0 animate-bounce">
               <i data-lucide="cloud-lightning" class="w-6 h-6 text-yellow-200"></i>
             </div>
             <div>
-              <div class="font-black text-sm uppercase text-yellow-200">⚠️ CẢNH BÁO MƯA LỚN & NGẬP NƯỚC!</div>
+              <div class="font-black text-sm uppercase text-yellow-200">⚠️ Cảnh báo Mưa lớn & Ngập nước</div>
               <p class="text-xs text-red-50 mt-1 leading-relaxed">
-                Khu vực bãi đỗ xe ngoài trời dọc bờ sông đang có nguy cơ ngập nước cao. Hệ thống đề xuất chuyển phương tiện sang <strong>Khu A (Nhà xe có mái che)</strong> ngay bây giờ.
+                Khu vực bãi đỗ xe ngoài trời / sau KTX B dọc bờ sông đang có nguy cơ ngập nước. Nên di chuyển sang <strong>Khu A có mái che</strong>.
               </p>
             </div>
           </div>
-          <button onclick="acceptFloodRelocationFromMobile()" class="w-full py-3.5 px-4 rounded-2xl bg-white text-red-700 hover:bg-yellow-50 font-black text-sm shadow-md flex items-center justify-center gap-2 transition active:scale-95">
-            <i data-lucide="shield-check" class="w-5 h-5 text-emerald-600"></i>
-            <span>Chuyển xe sang Khu A có mái che</span>
+          <button
+            type="button"
+            onclick="acceptFloodRelocationFromMobile()"
+            class="w-full py-3.5 px-4 rounded-2xl bg-white text-red-700 hover:bg-yellow-50 font-black text-sm shadow-md flex items-center justify-center gap-2 transition active:scale-95"
+          >
+            <i data-lucide="shield-check" class="w-5 h-5 text-emerald-600 shrink-0"></i>
+            <span>Chuyển sang ô có mái che (Khu A)</span>
           </button>
         </div>
 
-        <!-- System & Personal Notifications List -->
+        <!-- Focused Rain & Flood Alerts List -->
         <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 space-y-3">
-          <h2 class="font-black text-base text-slate-900 flex items-center gap-2">
-            <i data-lucide="bell-ring" class="w-5 h-5 text-[#f26f21]"></i>
-            <span>Thông báo từ Bãi giữ xe UEH Mekong</span>
+          <h2 class="font-black text-sm text-slate-900 flex items-center gap-2">
+            <i data-lucide="cloud-rain-wind" class="w-4 h-4 text-[#f26f21]"></i>
+            <span>Cảnh báo mưa & ngập nước</span>
           </h2>
           <div id="student-notifications-list" class="space-y-2.5">
-            <!-- Rendered by JS -->
+            <!-- Rendered by JS (Only Rain/Flood Alerts) -->
           </div>
         </div>
       </section>
@@ -360,108 +306,82 @@
     </main>
 
     <!-- ===================================================================
-         FIXED 4-TAB BOTTOM NAVIGATION BAR (MOBILE FIRST)
+         STICKY BOTTOM BOOKING CONFIRM BAR (SHOWN WHEN TAPPING A FREE SLOT)
          =================================================================== -->
-    <nav class="bg-white border-t border-slate-200 px-2 py-2 grid grid-cols-4 gap-1 sticky bottom-0 z-30 shadow-[0_-4px_15px_rgba(15,23,42,0.06)]">
-      <button id="student-nav-scan" onclick="switchStudentTab('scan')" class="flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl bg-teal-50 text-[#005f69] font-extrabold text-[11px] transition">
-        <i data-lucide="scan-line" class="w-5 h-5 mb-0.5"></i>
-        <span>Quét Mã</span>
-      </button>
+    <div id="student-booking-confirm-bar" class="hidden fixed bottom-[68px] left-1/2 -translate-x-1/2 w-full max-w-[440px] px-4 z-30 animate-slide-up">
+      <div class="bg-white/95 backdrop-blur-md rounded-2xl p-2.5 shadow-xl border-2 border-[#f26f21] flex items-center justify-between gap-2.5">
+        <div class="min-w-0 pl-1">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Ô trống đang chọn</div>
+          <div id="student-selected-slot-title" class="text-xs font-black text-[#005f69] truncate">Ô A01 • Bãi đỗ xe Khu A</div>
+        </div>
+        <button
+          id="btn-confirm-student-booking"
+          type="button"
+          onclick="studentBookSelectedSlotOnMap()"
+          class="shrink-0 py-2.5 px-4 rounded-xl bg-[#f26f21] hover:bg-orange-600 text-white font-black text-sm shadow-md transition active:scale-95 whitespace-nowrap"
+        >
+          Đặt chỗ Ô A01
+        </button>
+      </div>
+    </div>
 
-      <button id="student-nav-parking" onclick="switchStudentTab('parking')" class="flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-slate-500 hover:bg-slate-50 font-bold text-[11px] transition">
-        <i data-lucide="parking-square" class="w-5 h-5 mb-0.5"></i>
-        <span>Bãi Xe</span>
-      </button>
-
-      <button id="student-nav-card" onclick="switchStudentTab('card')" class="flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-slate-500 hover:bg-slate-50 font-bold text-[11px] transition">
+    <!-- ===================================================================
+         FIXED 3-TAB BOTTOM NAVIGATION BAR (MÃ VẠCH | ĐẶT CHỖ | THÔNG BÁO)
+         =================================================================== -->
+    <nav class="bg-white border-t border-slate-200/90 px-3 py-2 grid grid-cols-3 gap-2 fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[440px] md:sticky z-30 shadow-[0_-4px_16px_rgba(15,23,42,0.06)]">
+      <button id="student-nav-barcode" type="button" onclick="switchStudentTab('barcode')" class="relative flex flex-col items-center justify-center py-1.5 px-2 rounded-2xl bg-teal-50 text-[#005f69] font-extrabold text-xs transition">
         <i data-lucide="id-card" class="w-5 h-5 mb-0.5"></i>
-        <span>Thẻ UEH</span>
+        <span>Mã vạch</span>
       </button>
 
-      <button id="student-nav-alerts" onclick="switchStudentTab('alerts')" class="relative flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-slate-500 hover:bg-slate-50 font-bold text-[11px] transition">
-        <i data-lucide="bell" class="w-5 h-5 mb-0.5"></i>
-        <span>Thông Báo</span>
-        <span id="mobile-notif-tab-badge" class="hidden absolute top-1 right-4 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-white animate-ping"></span>
+      <button id="student-nav-booking" type="button" onclick="switchStudentTab('booking')" class="relative flex flex-col items-center justify-center py-1.5 px-2 rounded-2xl text-slate-500 hover:bg-slate-50 font-bold text-xs transition">
+        <i data-lucide="parking-square" class="w-5 h-5 mb-0.5"></i>
+        <span>Đặt chỗ</span>
+      </button>
+
+      <button id="student-nav-alerts" type="button" onclick="switchStudentTab('alerts')" class="relative flex flex-col items-center justify-center py-1.5 px-2 rounded-2xl text-slate-500 hover:bg-slate-50 font-bold text-xs transition">
+        <i data-lucide="cloud-rain" class="w-5 h-5 mb-0.5"></i>
+        <span>Thông báo</span>
+        <span id="mobile-notif-count-badge" class="hidden absolute top-1 right-6 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black flex items-center justify-center ring-2 ring-white shadow">
+          1
+        </span>
       </button>
     </nav>
 
   </div>
 
   <!-- =====================================================================
-       POPUP 1: MODAL KẾT QUẢ QUÉT CỔNG + VỊ TRÍ ĐỖ XE (AUTO-PAUSE LOCK)
-       ===================================================================== -->
-  <div id="modal-scan-result-popup" class="hidden fixed inset-0 z-[100] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4">
-    <div id="scan-popup-card" class="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border-[3px] border-emerald-500 space-y-4 animate-slide-up text-center relative overflow-hidden">
-      <div class="flex flex-col items-center">
-        <div id="scan-popup-icon-wrap" class="w-20 h-20 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center shadow-inner mb-3 border-4 border-emerald-200">
-          <i data-lucide="check" class="w-11 h-11 stroke-[3]"></i>
-        </div>
-        <h3 id="scan-popup-title" class="text-xl sm:text-2xl font-black tracking-tight text-emerald-700 uppercase">XÁC NHẬN THÀNH CÔNG</h3>
-        <p id="scan-popup-subtitle" class="text-xs sm:text-sm font-semibold text-slate-500 mt-0.5">Hệ thống bãi giữ xe thông minh UEH Mekong</p>
-      </div>
-
-      <div id="scan-popup-location-card" class="bg-gradient-to-br from-[#005f69] to-[#0d3b42] text-white rounded-2xl p-4 sm:p-5 shadow-lg border border-teal-400/30 space-y-1">
-        <div id="scan-popup-location-heading" class="text-[11px] font-extrabold uppercase tracking-widest text-teal-200">📍 VỊ TRÍ BÃI ĐỖ XE CỦA BẠN</div>
-        <div id="scan-popup-slot-code" class="text-4xl sm:text-5xl font-black tracking-tight text-white py-1">Ô A03</div>
-        <div id="scan-popup-zone-name" class="text-xs sm:text-sm font-bold text-orange-300">Bãi đỗ xe Khu A - Nhà xe có mái che</div>
-      </div>
-
-      <div id="scan-popup-error-box" class="hidden bg-red-50 border border-red-200 rounded-2xl p-4 text-center space-y-1.5">
-        <p id="scan-popup-error-text" class="text-sm font-bold text-red-700">Mã vạch không tồn tại trong hệ thống UEH Mekong.</p>
-        <p id="scan-popup-error-code" class="text-xs font-mono font-semibold text-red-500">Mã đã quét: —</p>
-      </div>
-
-      <div id="scan-popup-details-box" class="bg-slate-50 rounded-2xl p-3.5 border border-slate-200/90 text-xs space-y-2 text-left">
-        <div class="flex items-center justify-between gap-2"><span class="text-slate-500 font-medium">Sinh viên:</span><span id="scan-popup-student-name" class="font-extrabold text-slate-900 text-right">—</span></div>
-        <div class="flex items-center justify-between gap-2"><span class="text-slate-500 font-medium">MSSV:</span><span id="scan-popup-student-mssv" class="font-mono font-bold text-slate-800">—</span></div>
-        <div class="flex items-center justify-between gap-2"><span class="text-slate-500 font-medium">Biển số xe:</span><span id="scan-popup-student-plate" class="font-mono font-extrabold text-[#005f69]">—</span></div>
-        <div class="flex items-center justify-between gap-2 border-t border-slate-200/80 pt-1.5"><span id="scan-popup-time-label" class="text-slate-500 font-medium">Thời gian vào bãi:</span><span id="scan-popup-time-val" class="font-bold text-slate-800 tabular-nums">—</span></div>
-      </div>
-
-      <div id="scan-popup-actions" class="space-y-2 pt-1">
-        <button id="scan-popup-primary-btn" onclick="closeScanResultModal(false)" class="w-full py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm sm:text-base shadow-lg transition active:scale-95">
-          ✅ Đã hiểu & Đóng
-        </button>
-        <button id="scan-popup-secondary-btn" onclick="closeScanResultModal(true)" class="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition">
-          📷 Tiếp tục quét lượt kế tiếp (sau 1.5s)
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- =====================================================================
-       POPUP 2: FULL-SCREEN EMERGENCY FLOOD PUSH NOTIFICATION (SYNCED FROM ADMIN)
+       REAL-TIME EMERGENCY FLOOD PUSH POPUP (APPEARS ON ANY TAB WHEN TRIGGERED BY ADMIN)
        ===================================================================== -->
   <div id="student-flood-popup-modal" class="hidden fixed inset-0 z-[110] bg-slate-900/80 backdrop-blur-md flex items-center justify-center p-4">
-    <div class="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border-[3px] border-red-500 animate-slide-up">
+    <div class="bg-white rounded-3xl max-w-sm w-full overflow-hidden shadow-2xl border-[3px] border-red-500 animate-slide-up">
       <div class="bg-gradient-to-r from-red-600 to-orange-600 text-white p-5 text-center space-y-2">
         <div class="w-16 h-16 rounded-full bg-white/20 mx-auto flex items-center justify-center animate-bounce">
           <i data-lucide="cloud-lightning" class="w-9 h-9 text-yellow-200"></i>
         </div>
         <div class="inline-block bg-black/25 px-3 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider text-yellow-200">
-          Thông báo khẩn cấp • Bãi giữ xe UEH Mekong
+          Cảnh báo khẩn • UEH Mekong
         </div>
         <h3 class="text-xl font-black leading-tight">CẢNH BÁO MƯA LỚN & NGẬP NƯỚC!</h3>
       </div>
 
       <div class="p-5 space-y-4 text-center">
         <p class="text-sm text-slate-700 font-semibold leading-relaxed">
-          Khu vực bãi đỗ xe ngoài trời dọc bờ sông đang có nguy cơ ngập nước cao! Hệ thống đề xuất chuyển phương tiện của bạn sang <strong class="text-[#005f69]">Khu A (Nhà xe có mái che)</strong>.
+          Bãi xe ngoài trời / sau KTX B dọc bờ sông đang có nguy cơ ngập nước cao. Vui lòng chuyển phương tiện sang <strong class="text-[#005f69]">Khu A (Nhà xe có mái che)</strong> ngay!
         </p>
-        <div class="space-y-2.5">
-          <button onclick="acceptFloodRelocationFromMobile()" class="w-full py-4 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm sm:text-base shadow-lg flex items-center justify-center gap-2 transition active:scale-95">
-            <i data-lucide="check-circle-2" class="w-5 h-5"></i>
-            <span>Chuyển xe sang Khu A có mái che</span>
-          </button>
-          <button onclick="dismissStudentFloodModal()" class="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs transition">
-            Để sau / Đóng cảnh báo
-          </button>
-        </div>
+        <button
+          type="button"
+          onclick="acceptFloodRelocationFromMobile()"
+          class="w-full py-4 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm sm:text-base shadow-lg flex items-center justify-center gap-2 transition active:scale-95"
+        >
+          <i data-lucide="shield-check" class="w-5 h-5 shrink-0"></i>
+          <span>Chuyển sang ô có mái che (Khu A)</span>
+        </button>
       </div>
     </div>
   </div>
 
   <!-- Shared Application Logic (Versioned Cache-Busting) -->
-  <script src="app.js?v=20261127-2220"></script>
+  <script src="app.js?v=20261130-1315"></script>
 </body>
 </html>
