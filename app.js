@@ -216,7 +216,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Render giao diện phù hợp theo vai trò của đường link (/ hoặc /admin)
   if (APP_ROLE === "student") {
-    renderMobileStudentApp();
+    switchStudentTab("barcode");
     renderStudentParkingTab();
     renderStudentNotificationsTab();
     if (isFloodSimActive) {
@@ -3355,7 +3355,7 @@ function showStudentToast(message, variant = "success") {
     ? "bg-slate-700 text-white"
     : "bg-emerald-600 text-white";
 
-  toast.className = `mx-4 mt-3 px-3.5 py-2.5 rounded-2xl ${colorClass} shadow-md flex items-center justify-between gap-2 animate-slide-up`;
+  toast.className = `shrink-0 mx-3.5 mt-2.5 px-3.5 py-2.5 rounded-2xl ${colorClass} shadow-md flex items-center justify-between gap-2 animate-slide-up`;
   textEl.textContent = message;
 
   if (studentToastTimer) clearTimeout(studentToastTimer);
@@ -3391,14 +3391,18 @@ function switchStudentTab(tabName) {
     const sec = document.getElementById(`student-tab-${t}`);
     const navBtn = document.getElementById(`student-nav-${t}`);
     if (sec) {
-      if (t === targetTab) sec.classList.remove("hidden");
-      else sec.classList.add("hidden");
+      if (t === targetTab) {
+        sec.classList.remove("hidden");
+        if (sec.style) sec.style.display = "";
+      } else {
+        sec.classList.add("hidden");
+      }
     }
     if (navBtn) {
       if (t === targetTab) {
-        navBtn.className = "relative flex flex-col items-center justify-center py-1.5 px-2 rounded-2xl bg-teal-50 text-[#005f69] font-extrabold text-xs transition";
+        navBtn.className = "relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl bg-teal-50 text-[#005f69] font-extrabold text-xs transition";
       } else {
-        navBtn.className = "relative flex flex-col items-center justify-center py-1.5 px-2 rounded-2xl text-slate-500 hover:bg-slate-50 font-bold text-xs transition";
+        navBtn.className = "relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-xs transition";
       }
     }
   });
