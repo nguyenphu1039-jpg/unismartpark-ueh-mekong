@@ -44,7 +44,7 @@
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 
   <!-- Custom Styles -->
-  <link rel="stylesheet" href="../styles.css?v=20261127-2220" />
+  <link rel="stylesheet" href="../styles.css?v=20261130-1345" />
 </head>
 <body data-app-role="admin" class="bg-[#f4f7f9] text-slate-800 min-h-screen flex flex-col">
 
@@ -429,51 +429,87 @@
                 </div>
               </div>
 
-              <!-- 4 KPI CARDS (100% CALCULATED FROM REAL SLOTS) -->
+              <!-- 4 INTERACTIVE KPI CARDS (CLICK TO JUMP DIRECTLY TO MATCHING ZONE & SLOT) -->
               <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <div class="bg-[#effaf5] rounded-2xl p-3 border border-emerald-200/80 shadow-sm flex items-center gap-3">
-                  <div class="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
+                <button
+                  id="kpi-card-free"
+                  type="button"
+                  onclick="jumpToKPISlotByStatus('free')"
+                  title="Bấm để nhảy tới vị trí ô trống"
+                  class="text-left cursor-pointer bg-[#effaf5] hover:bg-emerald-50 rounded-2xl p-3 border border-emerald-200/80 hover:border-emerald-400 hover:ring-2 hover:ring-emerald-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all flex items-center gap-3 group"
+                >
+                  <div class="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
                     <i data-lucide="bike" class="w-6 h-6"></i>
                   </div>
-                  <div class="min-w-0">
+                  <div class="min-w-0 flex-1">
                     <div id="kpi-free-count" class="text-2xl font-black text-emerald-700 leading-none">0</div>
                     <div class="text-xs font-bold text-slate-700 mt-0.5 truncate">Ô trống</div>
-                    <div id="kpi-free-pct" class="text-[11px] font-semibold text-slate-500">(0%)</div>
+                    <div class="flex items-center justify-between gap-1 mt-0.5">
+                      <span id="kpi-free-pct" class="text-[11px] font-semibold text-slate-500">(0%)</span>
+                      <span class="text-[9.5px] font-bold text-emerald-600/80 group-hover:text-emerald-700 whitespace-nowrap">Nhảy tới ↗</span>
+                    </div>
                   </div>
-                </div>
+                </button>
 
-                <div class="bg-[#eef6ff] rounded-2xl p-3 border border-blue-200/80 shadow-sm flex items-center gap-3">
-                  <div class="w-11 h-11 rounded-xl bg-blue-500/15 text-blue-600 flex items-center justify-center shrink-0">
+                <button
+                  id="kpi-card-occupied"
+                  type="button"
+                  onclick="jumpToKPISlotByStatus('occupied')"
+                  title="Bấm để nhảy tới vị trí ô đang sử dụng"
+                  class="text-left cursor-pointer bg-[#eef6ff] hover:bg-blue-50 rounded-2xl p-3 border border-blue-200/80 hover:border-blue-400 hover:ring-2 hover:ring-blue-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all flex items-center gap-3 group"
+                >
+                  <div class="w-11 h-11 rounded-xl bg-blue-500/15 text-blue-600 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
                     <i data-lucide="bike" class="w-6 h-6"></i>
                   </div>
-                  <div class="min-w-0">
+                  <div class="min-w-0 flex-1">
                     <div id="kpi-occupied-count" class="text-2xl font-black text-blue-700 leading-none">0</div>
                     <div class="text-xs font-bold text-slate-700 mt-0.5 truncate">Đang sử dụng</div>
-                    <div id="kpi-occupied-pct" class="text-[11px] font-semibold text-slate-500">(0%)</div>
+                    <div class="flex items-center justify-between gap-1 mt-0.5">
+                      <span id="kpi-occupied-pct" class="text-[11px] font-semibold text-slate-500">(0%)</span>
+                      <span class="text-[9.5px] font-bold text-blue-600/80 group-hover:text-blue-700 whitespace-nowrap">Nhảy tới ↗</span>
+                    </div>
                   </div>
-                </div>
+                </button>
 
-                <div class="bg-[#fff7ed] rounded-2xl p-3 border border-orange-200/80 shadow-sm flex items-center gap-3">
-                  <div class="w-11 h-11 rounded-xl bg-orange-500/15 text-[#f26f21] flex items-center justify-center shrink-0">
+                <button
+                  id="kpi-card-reserved"
+                  type="button"
+                  onclick="jumpToKPISlotByStatus('reserved')"
+                  title="Bấm để nhảy tới vị trí ô đã đặt trước"
+                  class="text-left cursor-pointer bg-[#fff7ed] hover:bg-orange-50 rounded-2xl p-3 border border-orange-200/80 hover:border-[#f26f21] hover:ring-2 hover:ring-orange-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all flex items-center gap-3 group"
+                >
+                  <div class="w-11 h-11 rounded-xl bg-orange-500/15 text-[#f26f21] flex items-center justify-center shrink-0 group-hover:scale-105 transition">
                     <i data-lucide="calendar-clock" class="w-6 h-6"></i>
                   </div>
-                  <div class="min-w-0">
+                  <div class="min-w-0 flex-1">
                     <div id="kpi-reserved-count" class="text-2xl font-black text-[#f26f21] leading-none">0</div>
                     <div class="text-xs font-bold text-slate-700 mt-0.5 truncate">Đã đặt trước</div>
-                    <div id="kpi-reserved-pct" class="text-[11px] font-semibold text-slate-500">(0%)</div>
+                    <div class="flex items-center justify-between gap-1 mt-0.5">
+                      <span id="kpi-reserved-pct" class="text-[11px] font-semibold text-slate-500">(0%)</span>
+                      <span class="text-[9.5px] font-bold text-[#f26f21]/85 group-hover:text-[#f26f21] whitespace-nowrap">Nhảy tới ↗</span>
+                    </div>
                   </div>
-                </div>
+                </button>
 
-                <div class="bg-[#fef2f2] rounded-2xl p-3 border border-red-200/80 shadow-sm flex items-center gap-3">
-                  <div class="w-11 h-11 rounded-xl bg-red-500/15 text-red-600 flex items-center justify-center shrink-0">
+                <button
+                  id="kpi-card-unavailable"
+                  type="button"
+                  onclick="jumpToKPISlotByStatus('unavailable')"
+                  title="Bấm để nhảy tới vị trí ô không khả dụng"
+                  class="text-left cursor-pointer bg-[#fef2f2] hover:bg-red-50 rounded-2xl p-3 border border-red-200/80 hover:border-red-400 hover:ring-2 hover:ring-red-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] transition-all flex items-center gap-3 group"
+                >
+                  <div class="w-11 h-11 rounded-xl bg-red-500/15 text-red-600 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
                     <i data-lucide="alert-triangle" class="w-6 h-6"></i>
                   </div>
-                  <div class="min-w-0">
+                  <div class="min-w-0 flex-1">
                     <div id="kpi-unavailable-count" class="text-2xl font-black text-red-600 leading-none">0</div>
                     <div class="text-xs font-bold text-slate-700 mt-0.5 truncate">Không khả dụng</div>
-                    <div id="kpi-unavailable-pct" class="text-[11px] font-semibold text-slate-500">(0%)</div>
+                    <div class="flex items-center justify-between gap-1 mt-0.5">
+                      <span id="kpi-unavailable-pct" class="text-[11px] font-semibold text-slate-500">(0%)</span>
+                      <span class="text-[9.5px] font-bold text-red-600/80 group-hover:text-red-700 whitespace-nowrap">Nhảy tới ↗</span>
+                    </div>
                   </div>
-                </div>
+                </button>
               </div>
             </div>
 
@@ -523,6 +559,14 @@
                       <span>🧹 Làm trống toàn bộ 7 bãi</span>
                     </button>
                   </div>
+                </div>
+
+                <!-- KPI QUICK-JUMP BAR (SHOWN WHEN >1 SLOTS MATCH CLICKED KPI CARD) -->
+                <div id="kpi-quick-jump-bar" class="hidden mb-2.5 px-3 py-2 rounded-xl border bg-slate-50 border-slate-200 flex flex-wrap items-center justify-between gap-2 animate-slide-up">
+                  <div id="kpi-quick-jump-content" class="flex flex-wrap items-center gap-1.5 min-w-0 flex-1"></div>
+                  <button type="button" onclick="closeKPIQuickJumpBar()" class="shrink-0 w-6 h-6 rounded-lg bg-white hover:bg-slate-200 text-slate-500 hover:text-slate-800 border border-slate-200 flex items-center justify-center text-xs font-black transition" title="Đóng danh sách nhảy nhanh">
+                    ✕
+                  </button>
                 </div>
 
                 <!-- VIEW A: 20-SLOT 2D DIGITAL PARKING LOT -->
@@ -1206,7 +1250,16 @@
     </div>
   </div>
 
+  <!-- ADMIN FLOATING KPI TOAST (SHOWN FOR 2.5s WHEN CLICKING A 0-COUNT KPI CARD) -->
+  <div id="admin-kpi-toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[120] max-w-md w-[92%] bg-slate-900/95 text-white px-4 py-3 rounded-2xl shadow-2xl border border-slate-700 flex items-center justify-between gap-3 animate-slide-up">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <i data-lucide="info" class="w-4 h-4 text-[#f26f21] shrink-0"></i>
+      <span id="admin-kpi-toast-text" class="text-xs sm:text-sm font-bold leading-snug">Hiện không có ô nào ở trạng thái này.</span>
+    </div>
+    <button type="button" onclick="hideAdminKPIToast()" class="text-slate-400 hover:text-white text-xs font-bold shrink-0">✕</button>
+  </div>
+
   <!-- Shared Application Logic (Versioned Cache-Busting) -->
-  <script src="../app.js?v=20261130-1340"></script>
+  <script src="../app.js?v=20261130-1345"></script>
 </body>
 </html>

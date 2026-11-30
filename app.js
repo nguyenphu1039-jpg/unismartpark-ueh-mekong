@@ -123,6 +123,15 @@ let voiceAIEnabled = true;
 
 // Phạm vi thống kê KPI thực tế: "all" (Toàn trường 7 bãi) | "current" (Chỉ bãi đang xem)
 let kpiScopeMode = "all";
+let highlightedKPISlotKey = null;
+let highlightedKPISlotTimer = null;
+let adminKPIToastTimer = null;
+let kpiJumpState = {
+  active: false,
+  status: null,
+  scope: "all",
+  index: -1
+};
 
 // Bộ đếm dẫn xuất từ sơ đồ thực tế (KHÔNG chứa hằng số cộng thêm hay số liệu giả định)
 let kpiStats = {
@@ -1079,6 +1088,7 @@ function handleSlotClick(slotCode) {
 
 function createSlotCardHTML(slot) {
   const isSelected = slot.code === selectedSlotCode;
+  const isKPIFlashing = highlightedKPISlotKey === `${slot.zoneId}:${slot.code}`;
   let statusClass = "slot-free";
   let iconHTML = currentVehicleFilter === "Ô tô"
     ? `<i data-lucide="car" class="w-5 h-5 sm:w-6 sm:h-6"></i>`
@@ -1101,7 +1111,8 @@ function createSlotCardHTML(slot) {
 
   return `
     <div onclick="handleSlotClick('${slot.code}')"
-         class="parking-slot ${statusClass} ${isSelected ? "selected-slot" : ""} rounded-xl p-1.5 sm:p-2 flex flex-col items-center justify-between min-h-[78px] sm:min-h-[88px] shadow-sm"
+         data-slot-code="${slot.code}"
+         class="parking-slot ${statusClass} ${isSelected ? "selected-slot" : ""} ${isKPIFlashing ? "slot-kpi-flash ring-4 ring-[#f26f21] ring-offset-1" : ""} rounded-xl p-1.5 sm:p-2 flex flex-col items-center justify-between min-h-[78px] sm:min-h-[88px] shadow-sm"
          title="Ô ${slot.code} - ${slot.studentName || slot.note}">
       <span class="text-[11px] sm:text-xs font-extrabold tracking-tight">${slot.code}</span>
       <div class="my-1 flex items-center justify-center">
@@ -4218,7 +4229,273 @@ function syncDerivedKPIStatsObject() {
 
 function setKPIScopeMode(mode) {
   kpiScopeMode = mode === "current" ? "current" : "all";
+  closeKPIQuickJumpBar();
   renderKPICards();
+}
+
+// ==========================================================================
+// 15B. ĐIỀU HƯỚNG NHANH KHI BẤM VÀO 4 THẺ KPI (JUMP + CYCLE + QUICK-JUMP BAR)
+// ==========================================================================
+const KPI_STATUS_META = {
+  free: {
+    label: "Ô trống",
+    barClass: "bg-emerald-50/90 border-emerald-200",
+    titleClass: "text-emerald-800",
+    chipIdle: "bg-white hover:bg-emerald-100 text-emerald-800 border-emerald-300",
+    chipActive: "bg-emerald-600 text-white border-emerald-700 shadow-sm ring-2 ring-emerald-300"
+  },
+  occupied: {
+    label: "Đang sử dụng",
+    barClass: "bg-blue-50/90 border-blue-200",
+    titleClass: "text-blue-800",
+    chipIdle: "bg-white hover:bg-blue-100 text-blue-800 border-blue-300",
+    chipActive: "bg-blue-600 text-white border-blue-700 shadow-sm ring-2 ring-blue-300"
+  },
+  reserved: {
+    label: "Đã đặt trước",
+    barClass: "bg-orange-50/95 border-orange-200",
+    titleClass: "text-[#c2410c]",
+    chipIdle: "bg-white hover:bg-orange-100 text-[#c2410c] border-orange-300",
+    chipActive: "bg-[#f26f21] text-white border-orange-700 shadow-sm ring-2 ring-orange-300"
+  },
+  unavailable: {
+    label: "Không khả dụng",
+    barClass: "bg-red-50/95 border-red-200",
+    titleClass: "text-red-700",
+    chipIdle: "bg-white hover:bg-red-100 text-red-700 border-red-300",
+    chipActive: "bg-red-600 text-white border-red-700 shadow-sm ring-2 ring-red-300"
+  }
+};
+
+function getShortZoneBadgeName(zoneId) {
+  const map = {
+    "khu-a": "Khu A",
+    "trung-tam": "Trung tâm",
+    "hoi-truong-a": "Sau HT A",
+    "khu-d": "Khu D",
+    "sau-khu-d": "Sau Khu D",
+    "mini-mart": "Mini Mart",
+    "sau-ktx-b": "Sau KTX B"
+  };
+  return map[zoneId] || zoneId;
+}
+
+function normalizeKPIStatusKey(rawStatus) {
+  if (rawStatus === "available" || rawStatus === "free") return "free";
+  if (rawStatus === "occupied" || rawStatus === "reserved" || rawStatus === "unavailable") return rawStatus;
+  return "free";
+}
+
+function collectMatchingSlotsForKPI(statusKey, scope = kpiScopeMode) {
+  const normalized = normalizeKPIStatusKey(statusKey);
+  const matchesStatus = (slot) => {
+    if (normalized === "free") return slot.status === "free" || slot.status === "available";
+    return slot.status === normalized;
+  };
+
+  if (scope === "current") {
+    return (parkingZones[currentZoneId] || []).filter(matchesStatus);
+  }
+
+  const orderedZoneIds = PARKING_ZONES_META.map(z => z.id);
+  const extraIds = Object.keys(parkingZones).filter(id => !orderedZoneIds.includes(id));
+  const result = [];
+  [...orderedZoneIds, ...extraIds].forEach(zId => {
+    (parkingZones[zId] || []).forEach(slot => {
+      if (matchesStatus(slot)) result.push(slot);
+    });
+  });
+  return result;
+}
+
+function showAdminKPIToast(message) {
+  const toast = document.getElementById("admin-kpi-toast");
+  const textEl = document.getElementById("admin-kpi-toast-text");
+  if (!toast || !textEl) return;
+
+  textEl.textContent = message;
+  toast.classList.remove("hidden");
+
+  if (adminKPIToastTimer) clearTimeout(adminKPIToastTimer);
+  adminKPIToastTimer = setTimeout(() => {
+    hideAdminKPIToast();
+  }, 2500);
+
+  if (window.lucide) lucide.createIcons();
+}
+
+function hideAdminKPIToast() {
+  const toast = document.getElementById("admin-kpi-toast");
+  if (toast) toast.classList.add("hidden");
+  if (adminKPIToastTimer) {
+    clearTimeout(adminKPIToastTimer);
+    adminKPIToastTimer = null;
+  }
+}
+
+function triggerKPISlotFlash(zoneId, slotCode) {
+  highlightedKPISlotKey = `${zoneId}:${slotCode}`;
+  if (highlightedKPISlotTimer) clearTimeout(highlightedKPISlotTimer);
+
+  render20SlotGrid();
+
+  highlightedKPISlotTimer = setTimeout(() => {
+    highlightedKPISlotKey = null;
+    highlightedKPISlotTimer = null;
+    render20SlotGrid();
+  }, 2500);
+}
+
+function focusSlotByZoneAndCode(zoneId, slotCode) {
+  const zSlots = parkingZones[zoneId] || [];
+  const slot = zSlots.find(s => s.code === slotCode);
+  if (!slot) return;
+
+  // Nếu đang mở Sơ đồ khuôn viên 7 bãi thì tự chuyển về lưới 20 ô để thấy rõ ô đỗ
+  if (isInlineCampusMapOpen) {
+    toggleInlineCampusMap(false);
+  }
+
+  // Tự động đồng bộ bộ lọc phương tiện (Xe máy / Ô tô) về đúng loại của ô để đảm bảo hiển thị chuẩn
+  if (slot.vehicleType && currentVehicleFilter !== slot.vehicleType) {
+    setVehicleFilter(slot.vehicleType);
+  }
+
+  // Chuyển sang đúng bãi xe (tự động cập nhật bộ lọc Nhà xe / Ngoài trời theo bãi này)
+  if (currentZoneId !== zoneId) {
+    selectParkingZone(zoneId);
+  }
+
+  // Chọn active ô đỗ -> khung "Thông tin ô đỗ" lập tức hiện chi tiết
+  selectSlot(slotCode);
+
+  // Kích hoạt vòng sáng nhấp nháy nổi bật trong 2.5 giây
+  triggerKPISlotFlash(zoneId, slotCode);
+
+  // Cuộn mượt tới Sơ đồ bãi đỗ xe
+  const mapEl = document.getElementById("parking-20-grid-container");
+  if (mapEl && typeof mapEl.scrollIntoView === "function") {
+    mapEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+
+function closeKPIQuickJumpBar() {
+  kpiJumpState = {
+    active: false,
+    status: null,
+    scope: kpiScopeMode,
+    index: -1
+  };
+  const bar = document.getElementById("kpi-quick-jump-bar");
+  if (bar) bar.classList.add("hidden");
+}
+
+function jumpToSpecificMatchChip(matchIdx) {
+  if (!kpiJumpState.active || !kpiJumpState.status) return;
+  const matches = collectMatchingSlotsForKPI(kpiJumpState.status, kpiJumpState.scope);
+  if (!matches[matchIdx]) return;
+  kpiJumpState.index = matchIdx;
+  const target = matches[matchIdx];
+  focusSlotByZoneAndCode(target.zoneId, target.code);
+  renderKPIQuickJumpBar();
+}
+
+function renderKPIQuickJumpBar() {
+  const bar = document.getElementById("kpi-quick-jump-bar");
+  const content = document.getElementById("kpi-quick-jump-content");
+  if (!bar || !content) return;
+
+  if (!kpiJumpState.active || !kpiJumpState.status) {
+    bar.classList.add("hidden");
+    return;
+  }
+
+  const matches = collectMatchingSlotsForKPI(kpiJumpState.status, kpiJumpState.scope);
+  if (matches.length <= 1) {
+    bar.classList.add("hidden");
+    if (matches.length === 0) {
+      kpiJumpState.active = false;
+    }
+    return;
+  }
+
+  if (kpiJumpState.index < 0 || kpiJumpState.index >= matches.length) {
+    kpiJumpState.index = 0;
+  }
+
+  const meta = KPI_STATUS_META[kpiJumpState.status] || KPI_STATUS_META.free;
+  const MAX_CHIPS = 8;
+  // Cửa sổ trượt 8 ô gần nhất quanh vị trí đang chọn để giao diện luôn gọn kể cả khi có 140 ô trống
+  const windowStart = Math.floor(kpiJumpState.index / MAX_CHIPS) * MAX_CHIPS;
+  const visibleSlice = matches.slice(windowStart, windowStart + MAX_CHIPS);
+
+  bar.className = `mb-2.5 px-3 py-2 rounded-xl border ${meta.barClass} flex flex-wrap items-center justify-between gap-2 animate-slide-up`;
+  bar.classList.remove("hidden");
+
+  const chipsHTML = visibleSlice.map((slot, offset) => {
+    const absIdx = windowStart + offset;
+    const isCurrent = absIdx === kpiJumpState.index;
+    const chipClass = isCurrent ? meta.chipActive : meta.chipIdle;
+    return `
+      <button type="button" onclick="jumpToSpecificMatchChip(${absIdx})"
+              class="px-2 py-1 rounded-lg border text-[11px] font-extrabold transition active:scale-95 whitespace-nowrap ${chipClass}">
+        ${getShortZoneBadgeName(slot.zoneId)} · ${slot.code}
+      </button>
+    `;
+  }).join("");
+
+  const remainingHTML = matches.length > MAX_CHIPS
+    ? `<button type="button" onclick="jumpToKPISlotByStatus('${kpiJumpState.status}')"
+               class="px-2.5 py-1 rounded-lg bg-[#005f69] hover:bg-[#0d4a52] text-white text-[11px] font-extrabold shadow-sm transition active:scale-95 whitespace-nowrap">
+         Tiếp (${kpiJumpState.index + 1}/${matches.length}) →
+       </button>`
+    : "";
+
+  content.innerHTML = `
+    <span class="text-xs font-black ${meta.titleClass} whitespace-nowrap mr-1">
+      ${meta.label} (${matches.length}) • ${kpiJumpState.index + 1}/${matches.length}:
+    </span>
+    ${chipsHTML}
+    ${remainingHTML}
+  `;
+}
+
+function jumpToKPISlotByStatus(rawStatus) {
+  const statusKey = normalizeKPIStatusKey(rawStatus);
+  const meta = KPI_STATUS_META[statusKey] || KPI_STATUS_META.free;
+  const matches = collectMatchingSlotsForKPI(statusKey, kpiScopeMode);
+
+  // TRƯỜNG HỢP 3: Số lượng bằng 0 -> Không đổi bãi hiện tại, hiện Toast gọn trong 2.5s
+  if (matches.length === 0) {
+    closeKPIQuickJumpBar();
+    const scopeText = kpiScopeMode === "current" ? "tại bãi đang xem" : "trên toàn bộ 7 bãi";
+    showAdminKPIToast(`Hiện không có ô nào ở trạng thái ${meta.label} ${scopeText}.`);
+    return;
+  }
+
+  // TRƯỜNG HỢP 1: Tìm thấy đúng 1 ô -> Nhảy ngay tới bãi & ô đó + highlight 2.5s
+  if (matches.length === 1) {
+    closeKPIQuickJumpBar();
+    focusSlotByZoneAndCode(matches[0].zoneId, matches[0].code);
+    return;
+  }
+
+  // TRƯỜNG HỢP 2: Tìm thấy > 1 ô -> Nhảy vòng (1/N -> 2/N -> ...) + hiện Quick-Jump Bar phía trên Sơ đồ
+  let nextIdx = 0;
+  if (kpiJumpState.active && kpiJumpState.status === statusKey && kpiJumpState.scope === kpiScopeMode) {
+    nextIdx = (kpiJumpState.index + 1) % matches.length;
+  }
+
+  kpiJumpState = {
+    active: true,
+    status: statusKey,
+    scope: kpiScopeMode,
+    index: nextIdx
+  };
+
+  const target = matches[nextIdx];
+  focusSlotByZoneAndCode(target.zoneId, target.code);
+  renderKPIQuickJumpBar();
 }
 
 function renderKPICards() {
@@ -4272,6 +4549,10 @@ function renderKPICards() {
     scopeSummaryEl.textContent = kpiScopeMode === "current"
       ? `${currZoneShort} (${currStats.tongSoO} ô)`
       : `Toàn trường (${totalZonesCount} bãi - ${allStats.tongSoO} ô)`;
+  }
+
+  if (kpiJumpState.active) {
+    renderKPIQuickJumpBar();
   }
 }
 
