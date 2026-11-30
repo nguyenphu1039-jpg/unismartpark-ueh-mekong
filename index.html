@@ -42,7 +42,7 @@
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 
   <!-- Shared Custom Styles -->
-  <link rel="stylesheet" href="styles.css?v=20261130-1345" />
+  <link rel="stylesheet" href="styles.css?v=20261130-1650" />
 </head>
 <body data-app-role="student" class="min-h-screen w-full bg-[#0d3b42] flex items-center justify-center sm:p-4 select-none overflow-x-hidden">
 
@@ -182,13 +182,14 @@
            ***************************************************************** -->
       <section id="student-tab-booking" class="hidden space-y-3.5">
 
-        <!-- Active Reservation Card (Shown when student currently holds a reserved slot) -->
+        <!-- Active Pending / Approved Booking Banner (Anti-spam & Quick Cancel) -->
         <div id="student-active-booking-card" class="hidden bg-gradient-to-r from-[#fff7ed] to-orange-50 border-2 border-[#f26f21]/60 rounded-2xl p-3 shadow-sm flex items-center justify-between gap-2.5">
           <div class="min-w-0">
-            <div class="text-[10px] font-extrabold uppercase tracking-wider text-[#f26f21]">Đang giữ chỗ trước</div>
+            <div id="student-active-booking-label" class="text-[10px] font-extrabold uppercase tracking-wider text-[#f26f21]">Đang giữ chỗ trước</div>
             <div id="student-reserved-slot-info" class="font-black text-sm text-slate-900 mt-0.5 truncate">Ô A12 • Bãi đỗ xe Khu A</div>
           </div>
           <button
+            id="student-active-booking-action-btn"
             type="button"
             onclick="cancelStudentReservation()"
             class="shrink-0 px-3 py-1.5 rounded-xl bg-white hover:bg-red-50 text-red-600 border border-red-200 font-extrabold text-xs shadow-sm transition active:scale-95 whitespace-nowrap"
@@ -239,7 +240,31 @@
       </section>
 
       <!-- *****************************************************************
-           TAB 3: 🌧️ THÔNG BÁO (THỜI TIẾT + CẢNH BÁO MƯA / NGẬP NƯỚC)
+           TAB 3: 📋 LỊCH SỬ (LỊCH SỬ ĐẶT CHỖ & TRẠNG THÁI DUYỆT TỪ ADMIN)
+           ***************************************************************** -->
+      <section id="student-tab-history" class="hidden space-y-3.5">
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 space-y-3">
+          <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+            <div>
+              <h2 class="font-black text-sm text-slate-900 flex items-center gap-2">
+                <i data-lucide="clipboard-list" class="w-4 h-4 text-[#005f69]"></i>
+                <span>Lịch sử đặt chỗ của bạn</span>
+              </h2>
+              <p class="text-[11px] text-slate-500 mt-0.5">Cập nhật trạng thái duyệt từ Admin theo thời gian thực.</p>
+            </div>
+            <span id="student-history-count-pill" class="px-2.5 py-1 rounded-xl bg-teal-50 text-[#005f69] text-[11px] font-extrabold shrink-0">
+              0 lượt
+            </span>
+          </div>
+
+          <div id="student-booking-history-list" class="space-y-2.5">
+            <!-- Rendered dynamically by JS (newest first) -->
+          </div>
+        </div>
+      </section>
+
+      <!-- *****************************************************************
+           TAB 4: 🌧️ THÔNG BÁO (THỜI TIẾT + CẢNH BÁO MƯA / NGẬP NƯỚC)
            ***************************************************************** -->
       <section id="student-tab-alerts" class="hidden space-y-3.5">
 
@@ -304,7 +329,7 @@
     <!-- ===================================================================
          DOCKED BOOKING CONFIRM BAR (IN-FLOW FLEX CHILD RIGHT ABOVE BOTTOM NAV)
          =================================================================== -->
-    <div id="student-booking-confirm-bar" class="hidden shrink-0 w-full bg-white border-t-2 border-[#f26f21] px-3.5 py-2.5 flex items-center justify-between gap-2.5 shadow-[0_-4px_14px_rgba(242,111,33,0.12)] z-20 animate-slide-up">
+    <div id="student-booking-confirm-bar" class="hidden shrink-0 w-full bg-white border-t-2 border-[#f26f21] px-3 py-2.5 flex items-center justify-between gap-2 shadow-[0_-4px_14px_rgba(242,111,33,0.12)] z-20 animate-slide-up">
       <div class="min-w-0">
         <div class="text-[10px] font-bold uppercase text-slate-400">Ô trống đang chọn</div>
         <div id="student-selected-slot-title" class="text-xs font-black text-[#005f69] truncate">Ô A01 • Bãi đỗ xe Khu A</div>
@@ -313,27 +338,35 @@
         id="btn-confirm-student-booking"
         type="button"
         onclick="studentBookSelectedSlotOnMap()"
-        class="shrink-0 py-2.5 px-4 rounded-xl bg-[#f26f21] hover:bg-orange-600 text-white font-black text-sm shadow-md transition active:scale-95 whitespace-nowrap"
+        class="shrink-0 py-2.5 px-3.5 rounded-xl bg-[#f26f21] hover:bg-orange-600 text-white font-black text-xs shadow-md transition active:scale-95 whitespace-nowrap"
       >
-        Đặt chỗ Ô A01
+        📩 Gửi yêu cầu đặt chỗ Ô A01
       </button>
     </div>
 
     <!-- ===================================================================
-         3. BOTTOM NAVIGATION BAR (LAST FLEX CHILD — ZERO FIXED / ZERO OFFSET)
+         3. BOTTOM NAVIGATION BAR (4 EQUAL COLUMNS IN-FLOW — ZERO FIXED/OFFSET)
          =================================================================== -->
-    <nav class="shrink-0 w-full bg-white border-t border-slate-200 grid grid-cols-3 py-2 px-1 z-20">
-      <button id="student-nav-barcode" type="button" onclick="switchStudentTab('barcode')" class="relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl bg-teal-50 text-[#005f69] font-extrabold text-xs transition">
+    <nav class="shrink-0 w-full bg-white border-t border-slate-200 grid grid-cols-4 py-2 px-1 z-20">
+      <button id="student-nav-barcode" type="button" onclick="switchStudentTab('barcode')" class="relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl bg-teal-50 text-[#005f69] font-extrabold text-[11px] transition">
         <i data-lucide="id-card" class="w-5 h-5"></i>
         <span>Mã vạch</span>
       </button>
 
-      <button id="student-nav-booking" type="button" onclick="switchStudentTab('booking')" class="relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-xs transition">
+      <button id="student-nav-booking" type="button" onclick="switchStudentTab('booking')" class="relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-[11px] transition">
         <i data-lucide="parking-square" class="w-5 h-5"></i>
         <span>Đặt chỗ</span>
       </button>
 
-      <button id="student-nav-alerts" type="button" onclick="switchStudentTab('alerts')" class="relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-xs transition">
+      <button id="student-nav-history" type="button" onclick="switchStudentTab('history')" class="relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-[11px] transition">
+        <span class="relative inline-flex items-center justify-center">
+          <i data-lucide="clipboard-list" class="w-5 h-5"></i>
+          <span id="mobile-history-tab-dot" class="hidden absolute -top-1 -right-1.5 w-2.5 h-2.5 rounded-full bg-[#f26f21] ring-2 ring-white animate-pulse"></span>
+        </span>
+        <span>Lịch sử</span>
+      </button>
+
+      <button id="student-nav-alerts" type="button" onclick="switchStudentTab('alerts')" class="relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-[11px] transition">
         <span class="relative inline-flex items-center justify-center">
           <i data-lucide="cloud-rain" class="w-5 h-5"></i>
           <span id="mobile-notif-count-badge" class="hidden absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black flex items-center justify-center ring-2 ring-white shadow">
@@ -378,6 +411,6 @@
   </div>
 
   <!-- Shared Application Logic (Versioned Cache-Busting) -->
-  <script src="app.js?v=20261130-1345"></script>
+  <script src="app.js?v=20261130-1650"></script>
 </body>
 </html>

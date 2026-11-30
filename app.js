@@ -108,6 +108,7 @@ const PARKING_ZONES_META = [
 
 const STORAGE_KEY_STUDENTS = "unismartpark_ueh_students_v3";
 const STORAGE_KEY_LOGS = "unismartpark_ueh_logs_v3";
+const STORAGE_KEY_BOOKINGS = "unismartpark_booking_requests_v4";
 
 // ==========================================================================
 // 3. STATE QUẢN LÝ TOÀN HỆ THỐNG
@@ -185,10 +186,13 @@ let lastPublishedTimestamp = 0;
 let localBroadcastChannel = null;
 let lastSpokenEventId = "";
 
-// Activity Logs & Alerts
+// Activity Logs, Alerts & Booking Requests (2-Way Approval Workflow)
 let activityLogs = [];
 let systemAlerts = [];
+let bookingRequests = [];
 let currentHistoryStatusFilter = "all";
+let adminApprovalFilter = "pending";
+let studentHasUnreadHistoryUpdate = false;
 
 // ==========================================================================
 // 4. KHỞI TẠO HỆ THỐNG (INITIALIZATION - HỖ TRỢ ĐỘC LẬP 2 LINK: / VÀ /admin)
@@ -204,6 +208,7 @@ document.addEventListener("DOMContentLoaded", () => {
   } catch (e) {}
 
   loadDatabase();
+  loadBookingRequests();
   buildAllParkingZones();
   initDefaultLogsAndAlerts();
   kpiStats.totalIn = activityLogs.filter(l => l.badgeType === "in").length;
@@ -227,6 +232,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (APP_ROLE === "student") {
     switchStudentTab("barcode");
     renderStudentParkingTab();
+    renderStudentBookingHistoryTab();
     renderStudentNotificationsTab();
     if (isFloodSimActive) {
       showStudentFloodPopupModal();
@@ -241,6 +247,7 @@ document.addEventListener("DOMContentLoaded", () => {
     renderNotificationsPopover();
     renderStudentDatabaseTable();
     renderCampusMapViews();
+    renderAdminBookingApprovalsUI();
     updateWeatherWidgetUI();
   }
 
@@ -435,6 +442,26 @@ function connectToMqttBroker(brokerIdx) {
   }
 }
 
+function loadBookingRequests() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_BOOKINGS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        bookingRequests = parsed;
+        return;
+      }
+    }
+  } catch (e) {}
+  bookingRequests = [];
+}
+
+function saveBookingRequests() {
+  try {
+    localStorage.setItem(STORAGE_KEY_BOOKINGS, JSON.stringify(bookingRequests));
+  } catch (e) {}
+}
+
 function buildFullSyncState(lastAction = null, scanEvent = null) {
   syncDerivedKPIStatsObject();
   return {
@@ -443,6 +470,7 @@ function buildFullSyncState(lastAction = null, scanEvent = null) {
     timestamp: Date.now(),
     students: students,
     parkingZones: parkingZones,
+    bookingRequests: bookingRequests.slice(0, 100),
     kpiStats: { ...kpiStats },
     activityLogs: activityLogs.slice(0, 35),
     systemAlerts: systemAlerts.slice(0, 20),
@@ -455,6 +483,7 @@ function buildFullSyncState(lastAction = null, scanEvent = null) {
 function saveFullStateSnapshotToLocal(fullState) {
   try {
     localStorage.setItem(STORAGE_KEY_STUDENTS, JSON.stringify(students));
+    localStorage.setItem(STORAGE_KEY_BOOKINGS, JSON.stringify(bookingRequests));
     localStorage.setItem("unismartpark_full_state_v3", JSON.stringify(fullState));
   } catch (e) {}
 }
@@ -467,6 +496,7 @@ function loadFullStateSnapshotFromLocal() {
     if (snap && Array.isArray(snap.students) && snap.parkingZones) {
       students = snap.students;
       parkingZones = snap.parkingZones;
+      if (Array.isArray(snap.bookingRequests)) bookingRequests = snap.bookingRequests;
       if (snap.version >= 4 && snap.kpiStats) {
         kpiStats.totalIn = Number(snap.kpiStats.totalIn) || 0;
         kpiStats.totalOut = Number(snap.kpiStats.totalOut) || 0;
@@ -506,6 +536,7 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
 
   students = payload.students;
   parkingZones = payload.parkingZones;
+  if (Array.isArray(payload.bookingRequests)) bookingRequests = payload.bookingRequests;
   if (payload.version >= 4 && payload.kpiStats) {
     kpiStats.totalIn = Number(payload.kpiStats.totalIn) || 0;
     kpiStats.totalOut = Number(payload.kpiStats.totalOut) || 0;
@@ -516,6 +547,7 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
   syncDerivedKPIStatsObject();
 
   saveDatabase();
+  saveBookingRequests();
   try {
     localStorage.setItem("unismartpark_full_state_v3", JSON.stringify(payload));
   } catch (e) {}
@@ -525,6 +557,7 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
   if (APP_ROLE === "student") {
     renderMobileStudentApp();
     renderStudentParkingTab();
+    renderStudentBookingHistoryTab();
     renderStudentNotificationsTab();
   } else {
     updateWeatherWidgetUI();
@@ -537,6 +570,7 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
     renderStudentDatabaseTable();
     renderCampusMapViews();
     renderStatsBreakdown();
+    renderAdminBookingApprovalsUI();
   }
 
   // Xử lý scanEvent đồng bộ giữa 2 Link (Điện thoại Sinh viên <-> Máy tính Admin) kèm chống lặp F5
@@ -664,6 +698,46 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
         renderKPICards();
         renderStatsBreakdown();
       }
+    } else if (act.type === "booking_request_new") {
+      if (APP_ROLE === "admin") {
+        playFeedbackBeep(true);
+        showAdminKPIToast(`📩 Yêu cầu đặt chỗ mới: ${act.studentName || "Sinh viên"} xin đặt Ô ${act.slotCode || ""}`);
+        renderAdminBookingApprovalsUI();
+      }
+    } else if (act.type === "booking_cancelled") {
+      if (APP_ROLE === "admin") {
+        showAdminKPIToast(`Sinh viên đã rút yêu cầu đặt chỗ Ô ${act.slotCode || ""}`);
+        renderAdminBookingApprovalsUI();
+      }
+    } else if (act.type === "booking_approved") {
+      if (APP_ROLE === "student") {
+        if (act.studentMssv === currentMobileStudentMssv) {
+          studentHasUnreadHistoryUpdate = true;
+          playFeedbackBeep(true);
+          showStudentToast(`✔ Yêu cầu đặt chỗ Ô ${act.slotCode || ""} đã được Admin duyệt!`, "success");
+        } else if (Array.isArray(act.autoRejectedMssvs) && act.autoRejectedMssvs.includes(currentMobileStudentMssv)) {
+          studentHasUnreadHistoryUpdate = true;
+          playFeedbackBeep(false);
+          showStudentToast(`✖ Yêu cầu đặt chỗ Ô ${act.slotCode || ""} bị từ chối: Ô đã có xe khác được duyệt`, "error");
+        }
+        renderMobileStudentApp();
+        renderStudentParkingTab();
+        renderStudentBookingHistoryTab();
+      } else if (APP_ROLE === "admin" && act.slotCode) {
+        renderAdminBookingApprovalsUI();
+      }
+    } else if (act.type === "booking_rejected") {
+      if (APP_ROLE === "student" && act.studentMssv === currentMobileStudentMssv) {
+        studentHasUnreadHistoryUpdate = true;
+        playFeedbackBeep(false);
+        const reasonSuffix = act.reason ? ` (${act.reason})` : "";
+        showStudentToast(`✖ Yêu cầu đặt chỗ Ô ${act.slotCode || ""} bị từ chối${reasonSuffix}`, "error");
+        renderMobileStudentApp();
+        renderStudentParkingTab();
+        renderStudentBookingHistoryTab();
+      } else if (APP_ROLE === "admin") {
+        renderAdminBookingApprovalsUI();
+      }
     } else if (act.type === "flood_relocate") {
       dismissPushBanner();
       dismissStudentFloodModal();
@@ -718,7 +792,9 @@ function resetDefaultDatabaseAndSyncCloud() {
 
 function resetDefaultDatabase() {
   students = DEFAULT_STUDENTS.map(s => ({ ...s }));
+  bookingRequests = [];
   saveDatabase();
+  saveBookingRequests();
   isFloodSimActive = false;
   currentZoneId = "khu-a";
   buildAllParkingZones();
@@ -739,8 +815,10 @@ function resetDefaultDatabase() {
   renderStudentDatabaseTable();
   renderCampusMapViews();
   renderStatsBreakdown();
+  renderAdminBookingApprovalsUI();
   renderMobileStudentApp();
   renderStudentParkingTab();
+  renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
   updateWeatherWidgetUI();
   dismissPushBanner();
@@ -1424,10 +1502,19 @@ function clearAllSevenZonesToFree() {
   dismissStudentFloodModal();
   hideEmergencyStrip();
 
-  // 3. Chuyển trạng thái gửi xe của toàn bộ sinh viên về "Chưa gửi" để không còn dữ liệu rác
+  // 3. Chuyển trạng thái gửi xe của toàn bộ sinh viên về "Chưa gửi" và hủy yêu cầu đặt chỗ đang hiệu lực
   students.forEach(stu => {
     stu.trangThaiGui = "Chưa gửi";
     stu.oDo = "";
+    stu.gioVao = "";
+  });
+  const nowClearStr = getFormattedNowShort();
+  bookingRequests.forEach(req => {
+    if (req.status === "pending" || req.status === "approved") {
+      req.status = "cancelled";
+      req.updatedAt = nowClearStr;
+      req.note = "Admin làm trống toàn bộ 7 bãi";
+    }
   });
 
   // 4. Đồng bộ lại KPI hoàn toàn từ sơ đồ thực tế (Ô trống = 140 (100%), Đang sử dụng = 0, Đặt trước = 0, Không khả dụng = 0)
@@ -1436,6 +1523,7 @@ function clearAllSevenZonesToFree() {
   syncDerivedKPIStatsObject();
 
   saveDatabase();
+  saveBookingRequests();
 
   addActivityLog({
     vehicle: "Toàn trường",
@@ -1459,8 +1547,10 @@ function clearAllSevenZonesToFree() {
   renderStudentDatabaseTable();
   renderCampusMapViews();
   renderStatsBreakdown();
+  renderAdminBookingApprovalsUI();
   renderMobileStudentApp();
   renderStudentParkingTab();
+  renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
 
   // 5. Lưu đè localStorage + Đẩy gói tin trạng thái mới lên MQTT (retain: true, qos: 1)
@@ -3163,8 +3253,10 @@ function toggleFloodSimulation() {
   renderNotificationsPopover();
   renderCampusMapViews();
   renderStatsBreakdown();
+  renderAdminBookingApprovalsUI();
   renderMobileStudentApp();
   renderStudentParkingTab();
+  renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
 
   publishCloudSyncState({
@@ -3350,8 +3442,11 @@ function populateStudentDropdowns() {
 
 function onSwitchMobileStudent(mssv) {
   currentMobileStudentMssv = mssv;
+  studentSelectedFreeSlotCode = null;
+  studentHasUnreadHistoryUpdate = false;
   renderMobileStudentApp();
   renderStudentParkingTab();
+  renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
 }
 
@@ -3360,7 +3455,9 @@ function showStudentToast(message, variant = "success") {
   const textEl = document.getElementById("student-checkin-toast-text");
   if (!toast || !textEl) return;
 
-  const colorClass = variant === "info"
+  const colorClass = variant === "error"
+    ? "bg-red-600 text-white"
+    : variant === "info"
     ? "bg-blue-600 text-white"
     : variant === "neutral"
     ? "bg-slate-700 text-white"
@@ -3386,6 +3483,14 @@ function hideStudentToast() {
   }
 }
 
+function getActivePendingBookingForStudent(mssv) {
+  return bookingRequests.find(r => r.mssv === mssv && r.status === "pending") || null;
+}
+
+function getActiveApprovedBookingForStudent(mssv) {
+  return bookingRequests.find(r => r.mssv === mssv && r.status === "approved") || null;
+}
+
 function switchStudentTab(tabName) {
   const aliasMap = {
     card: "barcode",
@@ -3393,10 +3498,13 @@ function switchStudentTab(tabName) {
     parking: "booking"
   };
   const targetTab = aliasMap[tabName] || tabName;
-  const validTabs = ["barcode", "booking", "alerts"];
+  const validTabs = ["barcode", "booking", "history", "alerts"];
   if (!validTabs.includes(targetTab)) return;
 
   currentStudentTab = targetTab;
+  if (targetTab === "history") {
+    studentHasUnreadHistoryUpdate = false;
+  }
 
   validTabs.forEach(t => {
     const sec = document.getElementById(`student-tab-${t}`);
@@ -3411,9 +3519,9 @@ function switchStudentTab(tabName) {
     }
     if (navBtn) {
       if (t === targetTab) {
-        navBtn.className = "relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl bg-teal-50 text-[#005f69] font-extrabold text-xs transition";
+        navBtn.className = "relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl bg-teal-50 text-[#005f69] font-extrabold text-[11px] transition";
       } else {
-        navBtn.className = "relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-xs transition";
+        navBtn.className = "relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-[11px] transition";
       }
     }
   });
@@ -3428,10 +3536,13 @@ function switchStudentTab(tabName) {
     renderStudentParkingTab();
   } else if (targetTab === "barcode") {
     renderMobileStudentApp();
+  } else if (targetTab === "history") {
+    renderStudentBookingHistoryTab();
   } else if (targetTab === "alerts") {
     renderStudentNotificationsTab();
   }
 
+  updateStudentNotifBadgeUI();
   if (window.lucide) lucide.createIcons();
 }
 
@@ -3453,6 +3564,16 @@ function updateStudentNotifBadgeUI() {
       countBadge.classList.remove("hidden");
     } else {
       countBadge.classList.add("hidden");
+    }
+  }
+
+  const historyDot = document.getElementById("mobile-history-tab-dot");
+  if (historyDot) {
+    const hasPending = Boolean(getActivePendingBookingForStudent(currentMobileStudentMssv));
+    if (hasPending || studentHasUnreadHistoryUpdate) {
+      historyDot.classList.remove("hidden");
+    } else {
+      historyDot.classList.add("hidden");
     }
   }
 }
@@ -3498,13 +3619,14 @@ function renderMobileStudentApp() {
 
   const slotCode = stu.oDo || "";
   const zoneShortName = slotCode ? getZoneDisplayNameBySlotCode(slotCode) : "";
+  const pendingReq = getActivePendingBookingForStudent(stu.mssv);
 
   if (isStudentParked(stu.trangThaiGui) && slotCode) {
     const checkInTime = getStudentCheckInTimeDisplay(stu);
-    if (statusCard) statusCard.className = "bg-emerald-50 rounded-2xl p-4 shadow-sm border-2 border-emerald-400 flex items-center justify-between gap-3 transition-colors";
+    if (statusCard) statusCard.className = "bg-emerald-50 rounded-2xl p-3.5 shadow-sm border-2 border-emerald-400 flex items-center justify-between gap-2.5 transition-colors";
     if (statusIcon) {
-      statusIcon.className = "w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm";
-      statusIcon.innerHTML = `<i data-lucide="check-circle-2" class="w-6 h-6"></i>`;
+      statusIcon.className = "w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm";
+      statusIcon.innerHTML = `<i data-lucide="check-circle-2" class="w-5 h-5"></i>`;
     }
     if (statusMain) {
       statusMain.textContent = `Đang gửi tại: Ô ${slotCode} - ${zoneShortName}`;
@@ -3516,9 +3638,9 @@ function renderMobileStudentApp() {
     }
     if (quickBtn) quickBtn.classList.add("hidden");
   } else if (stu.trangThaiGui === "Đặt trước" && slotCode) {
-    if (statusCard) statusCard.className = "bg-orange-50 rounded-2xl p-4 shadow-sm border-2 border-[#f26f21]/60 flex items-center justify-between gap-3 transition-colors";
+    if (statusCard) statusCard.className = "bg-orange-50 rounded-2xl p-3.5 shadow-sm border-2 border-[#f26f21]/60 flex items-center justify-between gap-2.5 transition-colors";
     if (statusIcon) {
-      statusIcon.className = "w-11 h-11 rounded-2xl bg-[#f26f21] text-white flex items-center justify-center shrink-0 shadow-sm";
+      statusIcon.className = "w-10 h-10 rounded-2xl bg-[#f26f21] text-white flex items-center justify-center shrink-0 shadow-sm";
       statusIcon.innerHTML = `<i data-lucide="calendar-check-2" class="w-5 h-5"></i>`;
     }
     if (statusMain) {
@@ -3526,17 +3648,37 @@ function renderMobileStudentApp() {
       statusMain.className = "font-black text-sm text-[#c2410c] leading-snug mt-0.5";
     }
     if (statusSub) {
-      statusSub.textContent = "Đưa mã vạch ở trên vào cổng để nhận chỗ";
+      statusSub.textContent = "Đã được Admin duyệt — Quét mã vào cổng để nhận chỗ";
       statusSub.className = "text-xs font-semibold text-orange-700/90 mt-0.5";
     }
     if (quickBtn) {
-      quickBtn.textContent = "Xem chỗ →";
+      quickBtn.textContent = "Lịch sử →";
+      quickBtn.setAttribute("onclick", "switchStudentTab('history')");
+      quickBtn.classList.remove("hidden");
+    }
+  } else if (pendingReq) {
+    if (statusCard) statusCard.className = "bg-amber-50 rounded-2xl p-3.5 shadow-sm border-2 border-amber-300 flex items-center justify-between gap-2.5 transition-colors";
+    if (statusIcon) {
+      statusIcon.className = "w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm";
+      statusIcon.innerHTML = `<i data-lucide="clock" class="w-5 h-5"></i>`;
+    }
+    if (statusMain) {
+      statusMain.textContent = `Đang chờ duyệt: Ô ${pendingReq.slotId} - ${pendingReq.zoneName}`;
+      statusMain.className = "font-black text-sm text-amber-800 leading-snug mt-0.5";
+    }
+    if (statusSub) {
+      statusSub.textContent = `Đã gửi lúc ${pendingReq.createdAt} • Vui lòng chờ Admin duyệt`;
+      statusSub.className = "text-xs font-semibold text-amber-700 mt-0.5";
+    }
+    if (quickBtn) {
+      quickBtn.textContent = "Xem lịch sử →";
+      quickBtn.setAttribute("onclick", "switchStudentTab('history')");
       quickBtn.classList.remove("hidden");
     }
   } else {
-    if (statusCard) statusCard.className = "bg-white rounded-2xl p-4 shadow-sm border border-slate-200/90 flex items-center justify-between gap-3 transition-colors";
+    if (statusCard) statusCard.className = "bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200/90 flex items-center justify-between gap-2.5 transition-colors";
     if (statusIcon) {
-      statusIcon.className = "w-11 h-11 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0";
+      statusIcon.className = "w-10 h-10 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0";
       statusIcon.innerHTML = `<i data-lucide="bike" class="w-5 h-5"></i>`;
     }
     if (statusMain) {
@@ -3544,11 +3686,12 @@ function renderMobileStudentApp() {
       statusMain.className = "font-extrabold text-sm text-slate-800 leading-snug mt-0.5";
     }
     if (statusSub) {
-      statusSub.textContent = "Sẵn sàng gửi xe hoặc đặt chỗ trước";
+      statusSub.textContent = "Sẵn sàng gửi xe hoặc gửi yêu cầu đặt chỗ trước";
       statusSub.className = "text-xs font-semibold text-slate-500 mt-0.5";
     }
     if (quickBtn) {
       quickBtn.textContent = "Đặt chỗ →";
+      quickBtn.setAttribute("onclick", "switchStudentTab('booking')");
       quickBtn.classList.remove("hidden");
     }
   }
@@ -3564,16 +3707,53 @@ function renderStudentParkingTab() {
   if (!zoneSelect || !gridEl) return;
 
   const stu = students.find(s => s.mssv === currentMobileStudentMssv) || students[0];
+  const pendingReq = stu ? getActivePendingBookingForStudent(stu.mssv) : null;
 
-  // Thẻ vị trí đang giữ chỗ + Nút [Hủy đặt chỗ]
+  // Thẻ trạng thái Chờ duyệt / Đã duyệt / Đang đỗ (chống spam đặt nhiều ô cùng lúc)
   const activeBookingCard = document.getElementById("student-active-booking-card");
+  const activeLabelEl = document.getElementById("student-active-booking-label");
   const reservedSlotInfoEl = document.getElementById("student-reserved-slot-info");
+  const actionBtnEl = document.getElementById("student-active-booking-action-btn");
+
   if (activeBookingCard) {
-    if (stu && stu.trangThaiGui === "Đặt trước" && stu.oDo) {
-      activeBookingCard.classList.remove("hidden");
+    if (pendingReq) {
+      activeBookingCard.className = "bg-gradient-to-r from-amber-50 to-yellow-50 border-2 border-amber-400 rounded-2xl p-3 shadow-sm flex items-center justify-between gap-2.5";
+      if (activeLabelEl) {
+        activeLabelEl.textContent = "🟡 Yêu cầu đang chờ Admin duyệt";
+        activeLabelEl.className = "text-[10px] font-extrabold uppercase tracking-wider text-amber-700";
+      }
+      if (reservedSlotInfoEl) {
+        reservedSlotInfoEl.textContent = `Ô ${pendingReq.slotId} • ${pendingReq.zoneName}`;
+      }
+      if (actionBtnEl) {
+        actionBtnEl.textContent = "Hủy yêu cầu";
+        actionBtnEl.setAttribute("onclick", `cancelPendingBookingRequest('${pendingReq.id}')`);
+        actionBtnEl.classList.remove("hidden");
+      }
+    } else if (stu && stu.trangThaiGui === "Đặt trước" && stu.oDo) {
+      activeBookingCard.className = "bg-gradient-to-r from-[#fff7ed] to-orange-50 border-2 border-[#f26f21]/60 rounded-2xl p-3 shadow-sm flex items-center justify-between gap-2.5";
+      if (activeLabelEl) {
+        activeLabelEl.textContent = "🟢 Đã duyệt giữ chỗ trước";
+        activeLabelEl.className = "text-[10px] font-extrabold uppercase tracking-wider text-emerald-700";
+      }
       if (reservedSlotInfoEl) {
         reservedSlotInfoEl.textContent = `Ô ${stu.oDo} • ${getZoneDisplayNameBySlotCode(stu.oDo)}`;
       }
+      if (actionBtnEl) {
+        actionBtnEl.textContent = "Hủy đặt chỗ";
+        actionBtnEl.setAttribute("onclick", "cancelStudentReservation()");
+        actionBtnEl.classList.remove("hidden");
+      }
+    } else if (stu && isStudentParked(stu.trangThaiGui) && stu.oDo) {
+      activeBookingCard.className = "bg-blue-50 border-2 border-blue-300 rounded-2xl p-3 shadow-sm flex items-center justify-between gap-2.5";
+      if (activeLabelEl) {
+        activeLabelEl.textContent = "🔵 Phương tiện đang đỗ trong bãi";
+        activeLabelEl.className = "text-[10px] font-extrabold uppercase tracking-wider text-blue-700";
+      }
+      if (reservedSlotInfoEl) {
+        reservedSlotInfoEl.textContent = `Ô ${stu.oDo} • ${getZoneDisplayNameBySlotCode(stu.oDo)}`;
+      }
+      if (actionBtnEl) actionBtnEl.classList.add("hidden");
     } else {
       activeBookingCard.classList.add("hidden");
     }
@@ -3617,6 +3797,7 @@ function renderStudentParkingTab() {
   gridEl.innerHTML = slots.map(slot => {
     const isPicked = studentSelectedFreeSlotCode === slot.code && slot.status === "free";
     const isMine = slot.studentMssv && slot.studentMssv === currentMobileStudentMssv;
+    const isMyPending = pendingReq && pendingReq.slotId === slot.code;
 
     let cardStyle = "bg-emerald-50 border-emerald-400 text-emerald-800 hover:bg-emerald-100 cursor-pointer";
     let label = "Trống";
@@ -3636,6 +3817,11 @@ function renderStudentParkingTab() {
       cardStyle = "bg-red-100 border-red-400 text-red-700 opacity-90";
       label = (isFloodSimActive && slot.note && slot.note.toLowerCase().includes("ngập")) ? "Ngập" : "Khóa";
       iconName = "ban";
+    } else if (isMyPending) {
+      // Ô vẫn là Trống (chưa chuyển cam), chỉ viền vàng nét đứt nhẹ cho sinh viên thấy ô mình vừa xin duyệt
+      cardStyle = "bg-amber-50 border-amber-400 border-dashed text-amber-800";
+      label = "Chờ duyệt";
+      iconName = "clock";
     }
 
     if (isPicked) {
@@ -3653,7 +3839,7 @@ function renderStudentParkingTab() {
     `;
   }).join("");
 
-  // Thanh xác nhận ở đáy màn hình với 1 nút lớn [Đặt chỗ Ô ...]
+  // Thanh xác nhận ở đáy màn hình với 1 nút lớn [📩 Gửi yêu cầu đặt chỗ Ô ...]
   const confirmBar = document.getElementById("student-booking-confirm-bar");
   const selectedTitle = document.getElementById("student-selected-slot-title");
   const confirmBtn = document.getElementById("btn-confirm-student-booking");
@@ -3666,7 +3852,7 @@ function renderStudentParkingTab() {
         selectedTitle.textContent = `Ô ${pickedSlot.code} • ${getZoneDisplayNameBySlotCode(pickedSlot.code)}`;
       }
       if (confirmBtn) {
-        confirmBtn.textContent = `Đặt chỗ Ô ${pickedSlot.code}`;
+        confirmBtn.textContent = `📩 Gửi yêu cầu đặt chỗ Ô ${pickedSlot.code}`;
       }
     } else {
       confirmBar.classList.add("hidden");
@@ -3686,25 +3872,68 @@ function onStudentSelectZone(zoneId) {
 
 function onStudentTapSlot(slotCode) {
   unlockAudioAndSpeech();
+  const stu = students.find(s => s.mssv === currentMobileStudentMssv) || students[0];
   const slots = parkingZones[studentSelectedZoneId] || [];
   const slot = slots.find(s => s.code === slotCode);
   if (!slot) return;
 
-  if (slot.status === "free") {
-    studentSelectedFreeSlotCode = (studentSelectedFreeSlotCode === slotCode) ? null : slotCode;
-    renderStudentParkingTab();
-  } else {
+  if (slot.status !== "free") {
     studentSelectedFreeSlotCode = null;
     renderStudentParkingTab();
+    return;
   }
+
+  // Chống gửi trùng: Không cho spam đặt nhiều ô nếu đang có yêu cầu Chờ duyệt, Đã duyệt, hoặc Đang đỗ
+  const existingPending = stu ? getActivePendingBookingForStudent(stu.mssv) : null;
+  if (existingPending) {
+    studentSelectedFreeSlotCode = null;
+    renderStudentParkingTab();
+    showStudentToast(`Bạn đang có yêu cầu chờ duyệt Ô ${existingPending.slotId}. Hãy hủy yêu cầu cũ nếu muốn đổi ô khác.`, "neutral");
+    return;
+  }
+  if (stu && stu.trangThaiGui === "Đặt trước" && stu.oDo) {
+    studentSelectedFreeSlotCode = null;
+    renderStudentParkingTab();
+    showStudentToast(`Bạn đang giữ chỗ Ô ${stu.oDo}. Hãy hủy đặt chỗ hiện tại trước khi chọn ô mới.`, "neutral");
+    return;
+  }
+  if (stu && isStudentParked(stu.trangThaiGui) && stu.oDo) {
+    studentSelectedFreeSlotCode = null;
+    renderStudentParkingTab();
+    showStudentToast(`Xe bạn đang đỗ tại Ô ${stu.oDo} trong bãi.`, "info");
+    return;
+  }
+
+  studentSelectedFreeSlotCode = (studentSelectedFreeSlotCode === slotCode) ? null : slotCode;
+  renderStudentParkingTab();
 }
 
+/**
+ * Sinh viên gửi yêu cầu đặt chỗ (status: 'pending'):
+ * - KHÔNG chuyển ô đỗ sang màu cam (reserved) và KHÔNG tăng KPI "Đã đặt trước".
+ * - Ô đỗ chỉ chính thức chuyển sang Đã đặt trước sau khi Admin bấm [Duyệt].
+ */
 function studentBookSelectedSlotOnMap() {
   unlockAudioAndSpeech();
   if (!studentSelectedFreeSlotCode) return;
 
   const stu = students.find(s => s.mssv === currentMobileStudentMssv) || students[0];
   if (!stu) return;
+
+  // Chống spam trùng yêu cầu
+  const existingPending = getActivePendingBookingForStudent(stu.mssv);
+  if (existingPending) {
+    showStudentToast(`Bạn đang có yêu cầu chờ duyệt Ô ${existingPending.slotId}. Hãy hủy yêu cầu cũ nếu muốn đổi ô.`, "neutral");
+    studentSelectedFreeSlotCode = null;
+    renderStudentParkingTab();
+    return;
+  }
+  if (stu.trangThaiGui === "Đặt trước" && stu.oDo) {
+    showStudentToast(`Bạn đang giữ chỗ Ô ${stu.oDo}. Hãy hủy đặt chỗ hiện tại trước khi đổi ô khác.`, "neutral");
+    studentSelectedFreeSlotCode = null;
+    renderStudentParkingTab();
+    return;
+  }
 
   const slots = parkingZones[studentSelectedZoneId] || [];
   const slot = slots.find(s => s.code === studentSelectedFreeSlotCode);
@@ -3715,60 +3944,95 @@ function studentBookSelectedSlotOnMap() {
     return;
   }
 
-  // Giải phóng ô cũ nếu sinh viên đang giữ chỗ/đỗ ở ô khác
-  freeStudentSlot(stu.mssv, stu.oDo);
-
-  // Đặt chỗ ô mới
-  slot.status = "reserved";
-  slot.studentMssv = stu.mssv;
-  slot.studentName = stu.hoTen;
-  slot.licensePlate = stu.bienSo;
-  slot.vehicleType = stu.loaiXe || "Xe máy";
-  slot.note = `Đặt trước từ App Sinh viên (${stu.dongXe})`;
-
-  stu.oDo = slot.code;
-  stu.trangThaiGui = "Đặt trước";
-  saveDatabase();
-
   const cleanZoneName = getZoneDisplayNameBySlotCode(slot.code);
-
-  addActivityLog({
-    vehicle: stu.loaiXe || "Xe máy",
-    plate: stu.bienSo,
-    studentName: stu.hoTen,
+  const newReq = {
+    id: "req_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
     mssv: stu.mssv,
-    slot: slot.code,
-    status: "Đặt trước",
-    badgeType: "reserved",
-    detail: `Sinh viên đặt chỗ trước ô ${slot.code} (${cleanZoneName}) từ App`
-  });
+    hoTen: stu.hoTen,
+    bienSo: stu.bienSo,
+    dongXe: stu.dongXe || "Xe máy",
+    zoneId: studentSelectedZoneId,
+    zoneName: cleanZoneName,
+    slotId: slot.code,
+    createdAt: getFormattedNowShort(),
+    updatedAt: null,
+    status: "pending",
+    note: ""
+  };
 
-  const bookedCode = slot.code;
+  bookingRequests.unshift(newReq);
+  saveBookingRequests();
+
+  const requestedSlot = slot.code;
   studentSelectedFreeSlotCode = null;
 
   playFeedbackBeep(true);
   renderMobileStudentApp();
   renderStudentParkingTab();
-  renderStudentNotificationsTab();
-  showStudentToast(`✔ Đã đặt chỗ Ô ${bookedCode} - ${cleanZoneName}`, "success");
+  renderStudentBookingHistoryTab();
+  showStudentToast(`Đã gửi yêu cầu đặt chỗ Ô ${requestedSlot}. Vui lòng chờ Admin duyệt.`, "info");
 
   publishCloudSyncState({
-    type: "reserve",
-    slotCode: bookedCode,
-    studentMssv: stu.mssv
+    type: "booking_request_new",
+    requestId: newReq.id,
+    slotCode: requestedSlot,
+    studentMssv: stu.mssv,
+    studentName: stu.hoTen
   });
 }
 
-function cancelStudentReservation() {
+function cancelPendingBookingRequest(reqId) {
+  unlockAudioAndSpeech();
+  const req = bookingRequests.find(r => r.id === reqId && r.status === "pending");
+  if (!req) return;
+
+  req.status = "cancelled";
+  req.updatedAt = getFormattedNowShort();
+  req.note = "Sinh viên tự hủy yêu cầu trước khi duyệt";
+  saveBookingRequests();
+
+  playFeedbackBeep(true);
+  renderMobileStudentApp();
+  renderStudentParkingTab();
+  renderStudentBookingHistoryTab();
+  showStudentToast(`Đã hủy yêu cầu đặt chỗ Ô ${req.slotId}`, "neutral");
+
+  publishCloudSyncState({
+    type: "booking_cancelled",
+    requestId: req.id,
+    slotCode: req.slotId,
+    studentMssv: req.mssv
+  });
+}
+
+function cancelStudentReservation(reqId = null) {
   unlockAudioAndSpeech();
   const stu = students.find(s => s.mssv === currentMobileStudentMssv) || students[0];
-  if (!stu || stu.trangThaiGui !== "Đặt trước" || !stu.oDo) return;
+  if (!stu) return;
 
-  const oldSlot = stu.oDo;
+  const targetReq = reqId
+    ? bookingRequests.find(r => r.id === reqId)
+    : bookingRequests.find(r => r.mssv === stu.mssv && r.status === "approved");
+
+  const oldSlot = (stu.trangThaiGui === "Đặt trước" && stu.oDo)
+    ? stu.oDo
+    : (targetReq ? targetReq.slotId : "");
+
+  if (!oldSlot) return;
+
   freeStudentSlot(stu.mssv, oldSlot);
-  stu.trangThaiGui = "Chưa gửi";
-  stu.oDo = "";
+  if (stu.trangThaiGui === "Đặt trước" && stu.oDo === oldSlot) {
+    stu.trangThaiGui = "Chưa gửi";
+    stu.oDo = "";
+  }
+  if (targetReq && targetReq.status === "approved") {
+    targetReq.status = "cancelled";
+    targetReq.updatedAt = getFormattedNowShort();
+    targetReq.note = "Sinh viên hủy đặt chỗ đã duyệt";
+  }
+
   saveDatabase();
+  saveBookingRequests();
 
   addActivityLog({
     vehicle: stu.loaiXe || "Xe máy",
@@ -3784,14 +4048,417 @@ function cancelStudentReservation() {
   playFeedbackBeep(true);
   renderMobileStudentApp();
   renderStudentParkingTab();
+  renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
-  showStudentToast(`Đã hủy đặt chỗ Ô ${oldSlot}`, "neutral");
+  showStudentToast(`Đã hủy đặt chỗ Ô ${oldSlot} — Ô đã được giải phóng về Trống`, "neutral");
 
   publishCloudSyncState({
     type: "reserve_cancel",
     slotCode: oldSlot,
     studentMssv: stu.mssv
   });
+}
+
+function renderStudentBookingHistoryTab() {
+  const listEl = document.getElementById("student-booking-history-list");
+  const countPill = document.getElementById("student-history-count-pill");
+  updateStudentNotifBadgeUI();
+  if (!listEl) return;
+
+  const stu = students.find(s => s.mssv === currentMobileStudentMssv) || students[0];
+  const myReqs = bookingRequests.filter(r => r.mssv === currentMobileStudentMssv);
+
+  if (countPill) {
+    countPill.textContent = `${myReqs.length} lượt`;
+  }
+
+  if (myReqs.length === 0) {
+    listEl.innerHTML = `
+      <div class="py-10 text-center space-y-2">
+        <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
+          <i data-lucide="clipboard-list" class="w-6 h-6"></i>
+        </div>
+        <div class="text-xs font-extrabold text-slate-600">Bạn chưa có lượt đặt chỗ nào</div>
+        <p class="text-[11px] text-slate-400">Chuyển sang tab Đặt chỗ để chọn ô trống và gửi yêu cầu tới Admin.</p>
+      </div>
+    `;
+    if (window.lucide) lucide.createIcons();
+    return;
+  }
+
+  listEl.innerHTML = myReqs.map(req => {
+    let badgeHTML = `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-100 text-slate-600">⚪ Đã hủy</span>`;
+    let borderClass = "border-slate-200 bg-slate-50/60";
+    let extraBoxHTML = "";
+
+    if (req.status === "pending") {
+      badgeHTML = `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800">🟡 Chờ duyệt</span>`;
+      borderClass = "border-amber-300 bg-amber-50/50";
+      extraBoxHTML = `
+        <div class="pt-2 border-t border-amber-200/80 flex items-center justify-between gap-2">
+          <span class="text-[11px] font-semibold text-amber-700">Đang chờ Admin xác nhận ô đỗ...</span>
+          <button type="button" onclick="cancelPendingBookingRequest('${req.id}')"
+                  class="shrink-0 px-3 py-1.5 rounded-xl bg-white hover:bg-red-50 text-red-600 border border-red-200 font-extrabold text-[11px] shadow-sm transition active:scale-95">
+            Hủy yêu cầu
+          </button>
+        </div>
+      `;
+    } else if (req.status === "approved") {
+      badgeHTML = `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800">🟢 Đã duyệt</span>`;
+      borderClass = "border-emerald-300 bg-emerald-50/40";
+      const stillHoldingThisSlot = stu && stu.trangThaiGui === "Đặt trước" && stu.oDo === req.slotId;
+      extraBoxHTML = `
+        <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 space-y-2">
+          <div class="text-[11px] font-extrabold text-emerald-800">
+            ✔ Đã giữ chỗ thành công tại Ô ${req.slotId} (${req.zoneName})
+          </div>
+          ${stillHoldingThisSlot ? `
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[10.5px] text-emerald-700 font-medium">Quét mã vạch ở cổng để vào ô đỗ</span>
+              <button type="button" onclick="cancelStudentReservation('${req.id}')"
+                      class="shrink-0 px-3 py-1 rounded-lg bg-white hover:bg-red-50 text-red-600 border border-red-200 font-extrabold text-[11px] shadow-sm transition active:scale-95">
+                Hủy đặt chỗ
+              </button>
+            </div>
+          ` : `<div class="text-[10.5px] text-emerald-700 font-semibold">${req.note || "Đã hoàn tất lượt đặt chỗ"}</div>`}
+        </div>
+      `;
+    } else if (req.status === "rejected") {
+      badgeHTML = `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-red-100 text-red-700">🔴 Từ chối</span>`;
+      borderClass = "border-red-200 bg-red-50/35";
+      extraBoxHTML = `
+        <div class="bg-red-50 border border-red-200 rounded-xl px-2.5 py-2 text-[11px] font-bold text-red-700">
+          Lý do từ chối: ${req.note || "Ô không khả dụng hoặc Admin từ chối."}
+        </div>
+      `;
+    } else {
+      extraBoxHTML = req.note
+        ? `<div class="text-[11px] text-slate-500 font-medium">${req.note}</div>`
+        : "";
+    }
+
+    return `
+      <div class="rounded-2xl border ${borderClass} p-3 space-y-2 shadow-xs">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="font-black text-sm text-slate-900">Ô ${req.slotId} - ${req.zoneName}</div>
+            <div class="text-[11px] font-mono font-bold text-[#005f69] mt-0.5">${req.bienSo} • ${req.dongXe}</div>
+          </div>
+          <div class="shrink-0">${badgeHTML}</div>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 text-[10.5px] text-slate-500 font-semibold bg-white/80 rounded-xl px-2.5 py-1.5 border border-slate-200/70">
+          <div>Gửi lúc: <span class="text-slate-700 font-bold tabular-nums">${req.createdAt || "—"}</span></div>
+          <div class="text-right">Phản hồi: <span class="text-slate-700 font-bold tabular-nums">${req.updatedAt || "Đang chờ"}</span></div>
+        </div>
+        ${extraBoxHTML}
+      </div>
+    `;
+  }).join("");
+
+  if (window.lucide) lucide.createIcons();
+}
+
+// ==========================================================================
+// 13B. PHÂN HỆ DUYỆT ĐẶT CHỖ TỪ ADMIN (/admin) & ĐỒNG BỘ 2 CHIỀU QUA MQTT
+// ==========================================================================
+function setAdminApprovalFilter(filterKey) {
+  adminApprovalFilter = ["pending", "all", "approved", "rejected", "cancelled"].includes(filterKey) ? filterKey : "pending";
+  const styles = {
+    pending: { active: "bg-[#f26f21] text-white shadow-sm", idle: "bg-white hover:bg-orange-50 text-slate-700 border border-slate-200" },
+    all: { active: "bg-[#005f69] text-white shadow-sm", idle: "bg-white hover:bg-slate-100 text-slate-700 border border-slate-200" },
+    approved: { active: "bg-emerald-600 text-white shadow-sm", idle: "bg-white hover:bg-emerald-50 text-slate-700 border border-slate-200" },
+    rejected: { active: "bg-red-600 text-white shadow-sm", idle: "bg-white hover:bg-red-50 text-slate-700 border border-slate-200" },
+    cancelled: { active: "bg-slate-700 text-white shadow-sm", idle: "bg-white hover:bg-slate-100 text-slate-700 border border-slate-200" }
+  };
+
+  Object.keys(styles).forEach(k => {
+    const btn = document.getElementById(`approval-filter-${k}`);
+    if (!btn) return;
+    const isAct = k === adminApprovalFilter;
+    btn.className = `px-3 py-1.5 rounded-lg text-xs ${isAct ? "font-extrabold " + styles[k].active : "font-bold " + styles[k].idle} transition`;
+  });
+
+  renderAdminBookingApprovalsUI();
+}
+
+function inspectBookingSlotOnMap(zoneId, slotCode) {
+  switchSidebarTab("overview");
+  focusSlotByZoneAndCode(zoneId, slotCode);
+}
+
+function approveBookingRequest(reqId) {
+  unlockAudioAndSpeech();
+  const req = bookingRequests.find(r => r.id === reqId && r.status === "pending");
+  if (!req) return;
+
+  // Tìm đúng ô đỗ theo zoneId hoặc trên toàn bộ 7 bãi
+  let targetZoneId = req.zoneId;
+  let targetSlot = (parkingZones[targetZoneId] || []).find(s => s.code.toUpperCase() === req.slotId.toUpperCase());
+  if (!targetSlot) {
+    for (const zId of Object.keys(parkingZones)) {
+      const found = (parkingZones[zId] || []).find(s => s.code.toUpperCase() === req.slotId.toUpperCase());
+      if (found) {
+        targetZoneId = zId;
+        targetSlot = found;
+        break;
+      }
+    }
+  }
+
+  if (!targetSlot) {
+    showAdminKPIToast(`Không tìm thấy ô đỗ ${req.slotId} trên sơ đồ!`);
+    return;
+  }
+
+  if (targetSlot.status !== "free" && targetSlot.status !== "available") {
+    showAdminKPIToast(`Ô ${req.slotId} hiện không còn trống! Vui lòng bấm Từ chối yêu cầu này.`);
+    return;
+  }
+
+  const stu = students.find(s => s.mssv === req.mssv);
+  if (stu && stu.oDo && stu.oDo !== targetSlot.code) {
+    freeStudentSlot(stu.mssv, stu.oDo);
+  }
+
+  // CHÍNH THỨC CHUYỂN Ô SANG MÀU CAM (ĐÃ ĐẶT TRƯỚC) & CẬP NHẬT KPI
+  targetSlot.status = "reserved";
+  targetSlot.studentMssv = req.mssv;
+  targetSlot.studentName = req.hoTen;
+  targetSlot.licensePlate = req.bienSo;
+  targetSlot.vehicleType = (stu && stu.loaiXe) ? stu.loaiXe : "Xe máy";
+  targetSlot.note = `Đã duyệt đặt trước (${req.dongXe})`;
+
+  if (stu) {
+    stu.oDo = targetSlot.code;
+    stu.trangThaiGui = "Đặt trước";
+  }
+
+  const nowStr = getFormattedNowShort();
+  req.status = "approved";
+  req.updatedAt = nowStr;
+  req.note = "Admin đã phê duyệt giữ chỗ";
+
+  // Tự động từ chối mọi yêu cầu Chờ duyệt khác đang tranh cùng 1 ô đỗ này
+  const autoRejectedMssvs = [];
+  bookingRequests.forEach(other => {
+    if (other.id !== req.id && other.status === "pending" && other.slotId.toUpperCase() === targetSlot.code.toUpperCase()) {
+      other.status = "rejected";
+      other.updatedAt = nowStr;
+      other.note = "Ô đã có xe khác được duyệt";
+      autoRejectedMssvs.push(other.mssv);
+    }
+  });
+
+  saveDatabase();
+  saveBookingRequests();
+
+  addActivityLog({
+    vehicle: targetSlot.vehicleType || "Xe máy",
+    plate: req.bienSo,
+    studentName: req.hoTen,
+    mssv: req.mssv,
+    slot: targetSlot.code,
+    status: "Đặt trước",
+    badgeType: "reserved",
+    detail: `Admin duyệt yêu cầu đặt chỗ Ô ${targetSlot.code} (${req.zoneName})`
+  });
+
+  playFeedbackBeep(true);
+  selectParkingZone(targetZoneId);
+  selectSlot(targetSlot.code);
+  triggerKPISlotFlash(targetZoneId, targetSlot.code);
+  renderKPICards();
+  renderRecentActivityTable();
+  renderStudentDatabaseTable();
+  renderCampusMapViews();
+  renderStatsBreakdown();
+  renderAdminBookingApprovalsUI();
+  showAdminKPIToast(`✔ Đã duyệt đặt chỗ Ô ${targetSlot.code} cho ${req.hoTen}`);
+
+  publishCloudSyncState({
+    type: "booking_approved",
+    requestId: req.id,
+    slotCode: targetSlot.code,
+    studentMssv: req.mssv,
+    autoRejectedMssvs: autoRejectedMssvs
+  });
+}
+
+function rejectBookingRequest(reqId, presetReason = null) {
+  unlockAudioAndSpeech();
+  const req = bookingRequests.find(r => r.id === reqId && r.status === "pending");
+  if (!req) return;
+
+  let reason = presetReason;
+  if (reason === null) {
+    const prompted = typeof prompt === "function"
+      ? prompt(`Nhập lý do từ chối yêu cầu đặt Ô ${req.slotId} của ${req.hoTen}:`, "Ô đã có xe khác được duyệt / tạm ưu tiên điều phối")
+      : "Ô đã có xe khác được duyệt";
+    if (prompted === null) return; // Admin bấm Cancel trên hộp thoại
+    reason = prompted.trim() || "Admin từ chối yêu cầu đặt chỗ";
+  }
+
+  req.status = "rejected";
+  req.updatedAt = getFormattedNowShort();
+  req.note = reason;
+  saveBookingRequests();
+
+  addActivityLog({
+    vehicle: "Xe máy",
+    plate: req.bienSo,
+    studentName: req.hoTen,
+    mssv: req.mssv,
+    slot: req.slotId,
+    status: "Từ chối",
+    badgeType: "alert",
+    detail: `Admin từ chối đặt chỗ Ô ${req.slotId}: ${reason}`
+  });
+
+  playFeedbackBeep(false);
+  renderRecentActivityTable();
+  renderAdminBookingApprovalsUI();
+  showAdminKPIToast(`✖ Đã từ chối yêu cầu đặt chỗ Ô ${req.slotId} (${req.hoTen})`);
+
+  publishCloudSyncState({
+    type: "booking_rejected",
+    requestId: req.id,
+    slotCode: req.slotId,
+    studentMssv: req.mssv,
+    reason: reason
+  });
+}
+
+function renderAdminBookingApprovalsUI() {
+  const pendingList = bookingRequests.filter(r => r.status === "pending");
+  const pendingCount = pendingList.length;
+
+  // Cập nhật các huy hiệu đếm chờ duyệt trên Sidebar, Header & Tab
+  const sidebarBadge = document.getElementById("sidebar-pending-bookings-badge");
+  const headerBtn = document.getElementById("header-pending-booking-btn");
+  const headerText = document.getElementById("header-pending-booking-text");
+  const overviewPanel = document.getElementById("admin-pending-bookings-panel");
+  const overviewCount = document.getElementById("overview-pending-count");
+  const overviewList = document.getElementById("overview-pending-bookings-list");
+  const countPendingEl = document.getElementById("approval-count-pending");
+  const countAllEl = document.getElementById("approval-count-all");
+
+  if (countPendingEl) countPendingEl.textContent = String(pendingCount);
+  if (countAllEl) countAllEl.textContent = String(bookingRequests.length);
+  if (overviewCount) overviewCount.textContent = String(pendingCount);
+
+  if (sidebarBadge) {
+    if (pendingCount > 0) {
+      sidebarBadge.textContent = String(pendingCount);
+      sidebarBadge.classList.remove("hidden");
+    } else {
+      sidebarBadge.classList.add("hidden");
+    }
+  }
+
+  if (headerBtn && headerText) {
+    if (pendingCount > 0) {
+      headerText.textContent = `${pendingCount} chờ duyệt`;
+      headerBtn.classList.remove("hidden");
+    } else {
+      headerBtn.classList.add("hidden");
+    }
+  }
+
+  // Panel chờ duyệt ngay trên Tab Tổng quan (hiển thị nổi bật khi có >=1 yêu cầu chờ duyệt)
+  if (overviewPanel && overviewList) {
+    if (pendingCount > 0) {
+      overviewPanel.classList.remove("hidden");
+      overviewList.innerHTML = pendingList.map(req => `
+        <div class="bg-white rounded-xl px-3 py-2 border border-orange-200/90 flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs">
+          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+            <span class="px-2 py-0.5 rounded-lg bg-[#fff3eb] text-[#f26f21] font-black border border-orange-200">Ô ${req.slotId}</span>
+            <span class="font-extrabold text-slate-900">${req.hoTen}</span>
+            <span class="font-mono text-slate-500">(${req.mssv})</span>
+            <span class="font-mono font-bold text-[#005f69]">${req.bienSo}</span>
+            <span class="text-slate-400">• ${req.zoneName} • ${req.createdAt}</span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0 ml-auto">
+            <button type="button" onclick="inspectBookingSlotOnMap('${req.zoneId}', '${req.slotId}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">
+              Xem ô
+            </button>
+            <button type="button" onclick="approveBookingRequest('${req.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shadow-sm transition active:scale-95">
+              ✓ Duyệt
+            </button>
+            <button type="button" onclick="rejectBookingRequest('${req.id}')" class="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold text-[11px] transition active:scale-95">
+              ✕ Từ chối
+            </button>
+          </div>
+        </div>
+      `).join("");
+    } else {
+      overviewPanel.classList.add("hidden");
+      overviewList.innerHTML = "";
+    }
+  }
+
+  // Bảng chi tiết trên Tab Duyệt đặt chỗ (#tab-approvals)
+  const tbody = document.getElementById("admin-approvals-tbody");
+  if (!tbody) return;
+
+  const filtered = adminApprovalFilter === "all"
+    ? bookingRequests
+    : bookingRequests.filter(r => r.status === adminApprovalFilter);
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-xs font-semibold text-slate-400">Hiện không có yêu cầu đặt chỗ nào trong mục này.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered.map(req => {
+    let statusBadge = `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">⚪ Đã hủy</span>`;
+    if (req.status === "pending") {
+      statusBadge = `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">🟡 Chờ duyệt</span>`;
+    } else if (req.status === "approved") {
+      statusBadge = `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700">🟢 Đã duyệt</span>`;
+    } else if (req.status === "rejected") {
+      statusBadge = `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-700">🔴 Từ chối</span>`;
+    }
+
+    const actionsHTML = req.status === "pending"
+      ? `
+        <button type="button" onclick="inspectBookingSlotOnMap('${req.zoneId}', '${req.slotId}')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] px-2.5 py-1 rounded-lg transition">Xem ô</button>
+        <button type="button" onclick="approveBookingRequest('${req.id}')" class="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] px-2.5 py-1 rounded-lg shadow-sm transition active:scale-95">✓ Duyệt</button>
+        <button type="button" onclick="rejectBookingRequest('${req.id}')" class="bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-extrabold text-[11px] px-2.5 py-1 rounded-lg transition active:scale-95">✕ Từ chối</button>
+      `
+      : `
+        <button type="button" onclick="inspectBookingSlotOnMap('${req.zoneId}', '${req.slotId}')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] px-2.5 py-1 rounded-lg transition">Xem vị trí</button>
+      `;
+
+    return `
+      <tr class="hover:bg-slate-50 transition">
+        <td class="py-2.5 px-3 font-semibold text-slate-600 tabular-nums whitespace-nowrap">
+          <div>${req.createdAt || "—"}</div>
+          ${req.updatedAt ? `<div class="text-[10px] text-slate-400">PH: ${req.updatedAt}</div>` : ""}
+        </td>
+        <td class="py-2.5 px-3">
+          <div class="font-extrabold text-slate-900">${req.hoTen}</div>
+          <div class="text-[11px] font-mono text-slate-500">${req.mssv}</div>
+        </td>
+        <td class="py-2.5 px-3 whitespace-nowrap">
+          <div class="font-mono font-bold text-[#005f69]">${req.bienSo}</div>
+          <div class="text-[11px] text-slate-500">${req.dongXe}</div>
+        </td>
+        <td class="py-2.5 px-3">
+          <span class="font-black text-[#f26f21]">Ô ${req.slotId}</span>
+          <div class="text-[11px] text-slate-500">${req.zoneName}</div>
+        </td>
+        <td class="py-2.5 px-3">
+          <div>${statusBadge}</div>
+          ${req.note ? `<div class="text-[11px] text-slate-500 mt-0.5">${req.note}</div>` : ""}
+        </td>
+        <td class="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
+          ${actionsHTML}
+        </td>
+      </tr>
+    `;
+  }).join("");
+
+  if (window.lucide) lucide.createIcons();
 }
 
 function renderStudentNotificationsTab() {
@@ -5160,7 +5827,7 @@ function switchSidebarTab(tabName) {
   const normalizedTab = aliasMap[tabName] || tabName || "overview";
   activeAdminTab = normalizedTab;
 
-  const knownTabs = ["overview", "campus-map", "parking-lots", "history", "students", "alerts", "stats", "settings"];
+  const knownTabs = ["overview", "campus-map", "parking-lots", "approvals", "history", "students", "alerts", "stats", "settings"];
   let domTabIds = [];
   if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
     domTabIds = Array.from(document.querySelectorAll('section[id^="tab-"]')).map(el => el.id.replace(/^tab-/, ""));
@@ -5191,7 +5858,9 @@ function switchSidebarTab(tabName) {
     }
   });
 
-  if (normalizedTab === "history") {
+  if (normalizedTab === "approvals") {
+    renderAdminBookingApprovalsUI();
+  } else if (normalizedTab === "history") {
     renderRecentActivityTable();
   } else if (normalizedTab === "students") {
     renderStudentDatabaseTable();
@@ -5204,6 +5873,7 @@ function switchSidebarTab(tabName) {
   } else if (normalizedTab === "overview") {
     render20SlotGrid();
     renderKPICards();
+    renderAdminBookingApprovalsUI();
   }
 
   if (window.lucide) lucide.createIcons();

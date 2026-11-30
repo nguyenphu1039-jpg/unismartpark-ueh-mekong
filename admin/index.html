@@ -44,7 +44,7 @@
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 
   <!-- Custom Styles -->
-  <link rel="stylesheet" href="../styles.css?v=20261130-1345" />
+  <link rel="stylesheet" href="../styles.css?v=20261130-1650" />
 </head>
 <body data-app-role="admin" class="bg-[#f4f7f9] text-slate-800 min-h-screen flex flex-col">
 
@@ -149,6 +149,12 @@
               <span>🌧️ Cảnh báo Mưa/Ngập</span>
             </button>
           </div>
+
+          <!-- Live Pending Booking Requests Pill (Pulsing when >=1 pending) -->
+          <button id="header-pending-booking-btn" onclick="switchSidebarTab('approvals')" class="hidden flex items-center gap-1.5 bg-[#fff3eb] hover:bg-orange-100 border-2 border-[#f26f21] text-[#c2410c] px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold shadow-sm animate-pulse transition active:scale-95" title="Mở danh sách yêu cầu đặt chỗ đang chờ duyệt">
+            <span>📩</span>
+            <span id="header-pending-booking-text">1 chờ duyệt</span>
+          </button>
 
           <!-- Cloud Reset Button -->
           <button onclick="resetDefaultDatabaseAndSyncCloud()" class="flex items-center gap-1 bg-slate-100 hover:bg-red-50 text-slate-700 hover:text-red-600 border border-slate-200 hover:border-red-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition active:scale-95" title="Khôi phục dữ liệu mẫu đồng bộ toàn hệ thống">
@@ -513,6 +519,24 @@
               </div>
             </div>
 
+            <!-- LIVE PENDING BOOKING APPROVALS PANEL (VISIBLE IMMEDIATELY ON OVERVIEW WHEN >=1 PENDING) -->
+            <div id="admin-pending-bookings-panel" class="hidden bg-gradient-to-r from-[#fff7ed] via-white to-orange-50/70 rounded-2xl p-3 border-2 border-[#f26f21]/70 shadow-sm space-y-2 animate-slide-up">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-orange-200/70">
+                <div class="flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full bg-[#f26f21] animate-ping shrink-0"></span>
+                  <h3 class="font-black text-xs sm:text-sm text-[#c2410c] uppercase tracking-tight">
+                    📩 Yêu cầu đặt chỗ chờ duyệt (<span id="overview-pending-count">0</span>)
+                  </h3>
+                </div>
+                <button type="button" onclick="switchSidebarTab('approvals')" class="text-[11px] font-extrabold text-[#005f69] hover:underline flex items-center gap-1">
+                  <span>Mở trang Duyệt đặt chỗ →</span>
+                </button>
+              </div>
+              <div id="overview-pending-bookings-list" class="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                <!-- Populated dynamically by JS -->
+              </div>
+            </div>
+
             <!-- ROW 2: SMART BREAKPOINT (LAPTOP 1024-1599px: FULL-WIDTH MAP ON TOP + 2-COL DETAILS/ALERTS BELOW; >=1600px: SIDE-BY-SIDE 8/4) -->
             <div class="grid grid-cols-1 min-[1600px]:grid-cols-12 gap-3 items-start">
 
@@ -856,6 +880,54 @@
           </div>
         </section>
 
+        <!-- TAB 3B: DUYỆT ĐẶT CHỖ TỪ SINH VIÊN (ĐỘC LẬP & ĐỒNG BỘ MQTT) -->
+        <section id="tab-approvals" class="hidden space-y-4">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div>
+                <h2 class="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <i data-lucide="clipboard-check" class="w-6 h-6 text-[#f26f21]"></i>
+                  <span>Duyệt yêu cầu đặt chỗ trước</span>
+                </h2>
+                <p class="text-xs text-slate-500 mt-0.5">Ô đỗ chỉ chuyển sang màu Cam (Đã đặt trước) và cập nhật KPI sau khi Admin bấm <strong>Duyệt</strong>.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button id="approval-filter-pending" onclick="setAdminApprovalFilter('pending')" class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition bg-[#f26f21] text-white shadow-sm">
+                  Chờ duyệt (<span id="approval-count-pending">0</span>)
+                </button>
+                <button id="approval-filter-all" onclick="setAdminApprovalFilter('all')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition bg-white hover:bg-slate-100 text-slate-700 border border-slate-200">
+                  Tất cả (<span id="approval-count-all">0</span>)
+                </button>
+                <button id="approval-filter-approved" onclick="setAdminApprovalFilter('approved')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition bg-white hover:bg-emerald-50 text-slate-700 border border-slate-200">
+                  Đã duyệt
+                </button>
+                <button id="approval-filter-rejected" onclick="setAdminApprovalFilter('rejected')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition bg-white hover:bg-red-50 text-slate-700 border border-slate-200">
+                  Từ chối
+                </button>
+                <button id="approval-filter-cancelled" onclick="setAdminApprovalFilter('cancelled')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition bg-white hover:bg-slate-100 text-slate-700 border border-slate-200">
+                  Đã hủy
+                </button>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-600 uppercase">
+                    <th class="py-3 px-3">Thời gian gửi</th>
+                    <th class="py-3 px-3">Sinh viên & MSSV</th>
+                    <th class="py-3 px-3">Phương tiện</th>
+                    <th class="py-3 px-3">Ô đỗ / Bãi xe</th>
+                    <th class="py-3 px-3">Trạng thái & Ghi chú</th>
+                    <th class="py-3 px-3 text-right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-approvals-tbody" class="divide-y divide-slate-100 text-xs"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <!-- TAB 4: LỊCH SỬ RA VÀO (ĐỘC LẬP) -->
         <section id="tab-history" class="hidden space-y-4">
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
@@ -1088,6 +1160,10 @@
           <button id="nav-btn-parking-lots" onclick="switchSidebarTab('parking-lots')" class="sidebar-nav-btn w-full px-2.5 py-2 rounded-xl font-semibold text-xs flex items-center justify-between gap-1.5 transition text-teal-100/80 hover:bg-white/10 hover:text-white shrink-0">
             <span class="flex items-center gap-2 min-w-0"><i data-lucide="bike" class="w-4 h-4 shrink-0"></i><span class="truncate">Bãi đỗ xe</span></span>
           </button>
+          <button id="nav-btn-approvals" onclick="switchSidebarTab('approvals')" class="sidebar-nav-btn w-full px-2.5 py-2 rounded-xl font-semibold text-xs flex items-center justify-between gap-1.5 transition text-teal-100/80 hover:bg-white/10 hover:text-white shrink-0">
+            <span class="flex items-center gap-2 min-w-0"><i data-lucide="clipboard-check" class="w-4 h-4 shrink-0"></i><span class="truncate">Duyệt đặt chỗ</span></span>
+            <span id="sidebar-pending-bookings-badge" class="hidden bg-[#f26f21] text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-md shrink-0 animate-pulse">0</span>
+          </button>
           <button id="nav-btn-history" onclick="switchSidebarTab('history')" class="sidebar-nav-btn w-full px-2.5 py-2 rounded-xl font-semibold text-xs flex items-center justify-between gap-1.5 transition text-teal-100/80 hover:bg-white/10 hover:text-white shrink-0">
             <span class="flex items-center gap-2 min-w-0"><i data-lucide="history" class="w-4 h-4 shrink-0"></i><span class="truncate">Lịch sử ra vào</span></span>
           </button>
@@ -1260,6 +1336,6 @@
   </div>
 
   <!-- Shared Application Logic (Versioned Cache-Busting) -->
-  <script src="../app.js?v=20261130-1345"></script>
+  <script src="../app.js?v=20261130-1650"></script>
 </body>
 </html>
