@@ -594,21 +594,24 @@ function hasPaidCurrentMonthlyPass(mssv) {
 
 /**
  * Chặn thu trùng phí: Nếu sinh viên đã đóng Vé tháng 12/2026 (hasActiveMonthlyPass === true),
- * tự động chuyển mọi khoản phí gửi xe lượt (2.000đ) chưa thanh toán trong tháng sang 'waived'
- * (Miễn phí - Đã có vé tháng), không còn tính vào số nợ chưa đóng.
+ * XÓA HẲN khỏi mảng mọi khoản phí gửi xe lượt (2.000đ) chưa thanh toán hoặc từng ở trạng thái 'waived'
+ * (chỉ giữ lại các khoản vé tháng và các khoản phí lượt đã từng thanh toán thật trước đó).
  */
 function reconcileMonthlyPassExemptionsForStudent(mssv) {
   if (!mssv || !hasPaidCurrentMonthlyPass(mssv)) return 0;
   const list = ensureStudentDefaultFees(mssv);
-  let waivedCount = 0;
-  list.forEach(f => {
-    if (f.status !== "paid" && f.status !== "waived" && isTurnParkingFee(f)) {
-      f.status = "waived";
-      f.note = "Miễn phí (Đã có vé tháng 12/2026)";
-      waivedCount += 1;
+  const beforeLen = list.length;
+  const cleaned = list.filter(f => {
+    if (isTurnParkingFee(f) && f.status !== "paid") {
+      return false; // Xóa hoàn toàn phí lượt chưa đóng / miễn phí
     }
+    return true;
   });
-  return waivedCount;
+  const removedCount = beforeLen - cleaned.length;
+  if (removedCount > 0) {
+    parkingFees[mssv] = cleaned;
+  }
+  return removedCount;
 }
 
 function reconcileAllMonthlyPassExemptions() {
@@ -4841,7 +4844,7 @@ function renderStudentPaymentList() {
   if (waivedNow > 0) saveParkingFees();
 
   const hasActiveMonthlyPass = hasPaidCurrentMonthlyPass(stu.mssv);
-  const fees = ensureStudentDefaultFees(stu.mssv);
+  const fees = ensureStudentDefaultFees(stu.mssv).filter(f => !(hasActiveMonthlyPass && isTurnParkingFee(f) && f.status !== "paid"));
   const unpaidCount = fees.filter(f => f.status !== "paid" && f.status !== "waived").length;
 
   if (ownerNameEl) ownerNameEl.textContent = stu.hoTen;
@@ -4879,43 +4882,27 @@ function renderStudentPaymentList() {
   if (listEl) {
     listEl.innerHTML = fees.map(fee => {
       const isPaid = fee.status === "paid";
-      const isWaived = fee.status === "waived";
       const amountLabel = `${formatVndComma(fee.amount)} VNĐ`;
+      const actionBtn = isPaid
+        ? `<button type="button" disabled class="shrink-0 px-3 py-1.5 rounded-xl bg-[#e57373] text-white font-extrabold text-[11px] opacity-95 cursor-not-allowed whitespace-nowrap">Đã thanh toán</button>`
+        : `<button type="button" onclick="startPaymentForFee('${stu.mssv}', '${fee.id}')" class="shrink-0 px-3.5 py-1.5 rounded-xl bg-[#005f69] hover:bg-[#0d4a52] text-white font-extrabold text-[11px] shadow-sm transition active:scale-95 whitespace-nowrap">Thanh toán</button>`;
 
-      let actionBtn = "";
-      let amountHTML = "";
-      let extraMeta = "";
-      let cardCls = "border-teal-200/90 bg-white shadow-xs";
-
-      if (isPaid) {
-        cardCls = "border-slate-200 bg-slate-50/70";
-        amountHTML = `<div class="text-sm font-black text-slate-600">${amountLabel}</div>`;
-        actionBtn = `<button type="button" disabled class="shrink-0 px-3 py-1.5 rounded-xl bg-[#e57373] text-white font-extrabold text-[11px] opacity-95 cursor-not-allowed whitespace-nowrap">Đã thanh toán</button>`;
-        if (fee.txCode || fee.paidAt) {
-          extraMeta = `<div class="text-[10px] font-semibold text-slate-400 mt-1 truncate">Mã GD: <span class="font-mono text-slate-500">${fee.txCode || "—"}</span>${fee.paidAt ? " • " + fee.paidAt : ""}</div>`;
-        }
-      } else if (isWaived) {
-        cardCls = "border-slate-200 bg-slate-50/80";
-        amountHTML = `<div class="flex items-baseline gap-1.5"><span class="text-xs font-bold text-slate-400 line-through">${amountLabel}</span><span class="text-xs font-black text-emerald-700">0 VNĐ</span></div>`;
-        actionBtn = `<button type="button" disabled class="shrink-0 px-2.5 py-1.5 rounded-xl bg-slate-200 text-slate-600 font-extrabold text-[10px] cursor-not-allowed whitespace-nowrap">Miễn phí (Đã có vé tháng)</button>`;
-        extraMeta = `<div class="text-[10px] font-semibold text-emerald-700 mt-0.5">Tự động miễn phí lượt trong thời hạn vé tháng 12/2026</div>`;
-      } else {
-        amountHTML = `<div class="text-sm font-black text-[#005f69]">${amountLabel}</div>`;
-        actionBtn = `<button type="button" onclick="startPaymentForFee('${stu.mssv}', '${fee.id}')" class="shrink-0 px-3.5 py-1.5 rounded-xl bg-[#005f69] hover:bg-[#0d4a52] text-white font-extrabold text-[11px] shadow-sm transition active:scale-95 whitespace-nowrap">Thanh toán</button>`;
-      }
+      const paidMeta = isPaid && (fee.txCode || fee.paidAt)
+        ? `<div class="text-[10px] font-semibold text-slate-400 mt-1 truncate">Mã GD: <span class="font-mono text-slate-500">${fee.txCode || "—"}</span>${fee.paidAt ? " • " + fee.paidAt : ""}</div>`
+        : "";
 
       return `
-        <div class="rounded-2xl border ${cardCls} p-3 space-y-2">
+        <div class="rounded-2xl border ${isPaid ? "border-slate-200 bg-slate-50/70" : "border-teal-200/90 bg-white shadow-xs"} p-3 space-y-2">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
-              <div class="text-xs font-extrabold ${isWaived ? "text-slate-600" : "text-slate-900"} leading-snug">${fee.title}</div>
+              <div class="text-xs font-extrabold text-slate-900 leading-snug">${fee.title}</div>
               <div class="text-[11px] font-medium text-slate-500 mt-0.5">${fee.location} • ${fee.period}</div>
             </div>
           </div>
           <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
             <div class="min-w-0">
-              ${amountHTML}
-              ${extraMeta}
+              <div class="text-sm font-black ${isPaid ? "text-slate-600" : "text-[#005f69]"}">${amountLabel}</div>
+              ${paidMeta}
             </div>
             ${actionBtn}
           </div>
