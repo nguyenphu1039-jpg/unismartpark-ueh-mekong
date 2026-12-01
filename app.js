@@ -550,6 +550,7 @@ function ensureAllStudentsHaveDefaultFees() {
   students.forEach(s => {
     if (s && s.mssv) ensureStudentDefaultFees(s.mssv);
   });
+  reconcileAllMonthlyPassExemptions();
 }
 
 function loadParkingFees() {
@@ -574,6 +575,15 @@ function saveParkingFees() {
   } catch (e) {}
 }
 
+function isTurnParkingFee(fee) {
+  if (!fee) return false;
+  return (
+    fee.feeType === "turn" ||
+    Number(fee.amount) === 2000 ||
+    String(fee.title || "").toLowerCase().includes("lượt")
+  );
+}
+
 function hasPaidCurrentMonthlyPass(mssv) {
   const list = ensureStudentDefaultFees(mssv);
   return list.some(f =>
@@ -582,9 +592,45 @@ function hasPaidCurrentMonthlyPass(mssv) {
   );
 }
 
-function getUnpaidFeeCountForStudent(mssv) {
+/**
+ * Chặn thu trùng phí: Nếu sinh viên đã đóng Vé tháng 12/2026 (hasActiveMonthlyPass === true),
+ * tự động chuyển mọi khoản phí gửi xe lượt (2.000đ) chưa thanh toán trong tháng sang 'waived'
+ * (Miễn phí - Đã có vé tháng), không còn tính vào số nợ chưa đóng.
+ */
+function reconcileMonthlyPassExemptionsForStudent(mssv) {
+  if (!mssv || !hasPaidCurrentMonthlyPass(mssv)) return 0;
   const list = ensureStudentDefaultFees(mssv);
-  return list.filter(f => f.status !== "paid").length;
+  let waivedCount = 0;
+  list.forEach(f => {
+    if (f.status !== "paid" && f.status !== "waived" && isTurnParkingFee(f)) {
+      f.status = "waived";
+      f.note = "Miễn phí (Đã có vé tháng 12/2026)";
+      waivedCount += 1;
+    }
+  });
+  return waivedCount;
+}
+
+function reconcileAllMonthlyPassExemptions() {
+  if (!parkingFees || typeof parkingFees !== "object" || Array.isArray(parkingFees)) return 0;
+  let totalWaived = 0;
+  const allMssvs = new Set([
+    ...Object.keys(parkingFees),
+    ...students.map(s => s && s.mssv).filter(Boolean)
+  ]);
+  allMssvs.forEach(mssv => {
+    totalWaived += reconcileMonthlyPassExemptionsForStudent(mssv);
+  });
+  if (totalWaived > 0) {
+    saveParkingFees();
+  }
+  return totalWaived;
+}
+
+function getUnpaidFeeCountForStudent(mssv) {
+  reconcileMonthlyPassExemptionsForStudent(mssv);
+  const list = ensureStudentDefaultFees(mssv);
+  return list.filter(f => f.status !== "paid" && f.status !== "waived").length;
 }
 
 function formatVndComma(amount) {
@@ -2425,12 +2471,14 @@ function onBarcodeScannedSuccess(rawCode, fromLiveCamera = false) {
 
       kpiStats.totalOut += 1;
 
-      // Tự động phát sinh phí gửi xe lượt (2.000đ) nếu sinh viên chưa đóng vé tháng hiện tại (12/2026)
-      if (!hasPaidCurrentMonthlyPass(student.mssv)) {
+      // Đồng bộ logic thu phí Check-out: Đã có vé tháng 12/2026 -> Miễn phí lượt; Chưa có -> Phát sinh phí lượt 2.000đ
+      const hasActiveMonthlyPass = hasPaidCurrentMonthlyPass(student.mssv);
+      let checkoutFeeDetail = `Check-out 2 chiều thành công - Giải phóng ô ${targetSlotId} • Miễn phí lượt (Vé tháng 12/2026)`;
+      if (!hasActiveMonthlyPass) {
         const feeList = ensureStudentDefaultFees(student.mssv);
         feeList.unshift({
           id: `fee_${student.mssv}_checkout_${Date.now()}`,
-          title: `Thu phí gửi xe lượt - Ô ${targetSlotId}`,
+          title: `Thu phí gửi xe lượt (Xe máy) - Ô ${targetSlotId}`,
           location: `${cleanZoneName} - UEH Mekong`,
           period: "Hôm nay",
           amount: 2000,
@@ -2441,6 +2489,7 @@ function onBarcodeScannedSuccess(rawCode, fromLiveCamera = false) {
           paidAt: ""
         });
         saveParkingFees();
+        checkoutFeeDetail = `Check-out 2 chiều thành công - Giải phóng ô ${targetSlotId} • Phát sinh phí lượt 2.000đ`;
       }
 
       addActivityLog({
@@ -2451,7 +2500,7 @@ function onBarcodeScannedSuccess(rawCode, fromLiveCamera = false) {
         slot: targetSlotId,
         status: "Ra",
         badgeType: "out",
-        detail: `Check-out 2 chiều thành công - Giải phóng ô ${targetSlotId}`
+        detail: checkoutFeeDetail
       });
     } else {
       // KHI QUÉT CHECK-IN THÀNH CÔNG (Xe vào bãi và được gán/đối chiếu ô đỗ)
@@ -4782,14 +4831,41 @@ function renderStudentPaymentList() {
 
   const ownerNameEl = document.getElementById("payment-owner-name");
   const ownerMetaEl = document.getElementById("payment-owner-meta");
+  const monthlyBadgeEl = document.getElementById("payment-monthly-status-badge");
+  const addTurnBtn = document.getElementById("btn-add-demo-turn-fee");
+  const exemptNoteEl = document.getElementById("payment-monthly-exempt-note");
   const unpaidPill = document.getElementById("payment-unpaid-summary-pill");
   const listEl = document.getElementById("student-payment-fee-list");
 
+  const waivedNow = reconcileMonthlyPassExemptionsForStudent(stu.mssv);
+  if (waivedNow > 0) saveParkingFees();
+
+  const hasActiveMonthlyPass = hasPaidCurrentMonthlyPass(stu.mssv);
   const fees = ensureStudentDefaultFees(stu.mssv);
-  const unpaidCount = fees.filter(f => f.status !== "paid").length;
+  const unpaidCount = fees.filter(f => f.status !== "paid" && f.status !== "waived").length;
 
   if (ownerNameEl) ownerNameEl.textContent = stu.hoTen;
   if (ownerMetaEl) ownerMetaEl.textContent = `MSSV: ${stu.mssv} • ${stu.bienSo}`;
+
+  // Cập nhật nhãn trạng thái Vé tháng 12/2026 & ẩn/hiện nút tạo phí lượt
+  if (monthlyBadgeEl) {
+    if (hasActiveMonthlyPass) {
+      monthlyBadgeEl.textContent = "✔ Đã kích hoạt vé tháng 12/2026 • Miễn phí gửi xe theo lượt";
+      monthlyBadgeEl.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 text-[11px] font-extrabold leading-snug";
+    } else {
+      monthlyBadgeEl.textContent = "🎫 Chưa có vé tháng 12/2026 • Đang tính phí 2.000đ/lượt";
+      monthlyBadgeEl.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-orange-50 border border-orange-200 text-orange-800 text-[11px] font-extrabold leading-snug";
+    }
+  }
+  if (addTurnBtn) {
+    if (hasActiveMonthlyPass) addTurnBtn.classList.add("hidden");
+    else addTurnBtn.classList.remove("hidden");
+  }
+  if (exemptNoteEl) {
+    if (hasActiveMonthlyPass) exemptNoteEl.classList.remove("hidden");
+    else exemptNoteEl.classList.add("hidden");
+  }
+
   if (unpaidPill) {
     if (unpaidCount > 0) {
       unpaidPill.textContent = `${unpaidCount} chưa đóng`;
@@ -4803,27 +4879,43 @@ function renderStudentPaymentList() {
   if (listEl) {
     listEl.innerHTML = fees.map(fee => {
       const isPaid = fee.status === "paid";
+      const isWaived = fee.status === "waived";
       const amountLabel = `${formatVndComma(fee.amount)} VNĐ`;
-      const actionBtn = isPaid
-        ? `<button type="button" disabled class="shrink-0 px-3 py-1.5 rounded-xl bg-[#e57373] text-white font-extrabold text-[11px] opacity-95 cursor-not-allowed whitespace-nowrap">Đã thanh toán</button>`
-        : `<button type="button" onclick="startPaymentForFee('${stu.mssv}', '${fee.id}')" class="shrink-0 px-3.5 py-1.5 rounded-xl bg-[#005f69] hover:bg-[#0d4a52] text-white font-extrabold text-[11px] shadow-sm transition active:scale-95 whitespace-nowrap">Thanh toán</button>`;
 
-      const paidMeta = isPaid && (fee.txCode || fee.paidAt)
-        ? `<div class="text-[10px] font-semibold text-slate-400 mt-1 truncate">Mã GD: <span class="font-mono text-slate-500">${fee.txCode || "—"}</span>${fee.paidAt ? " • " + fee.paidAt : ""}</div>`
-        : "";
+      let actionBtn = "";
+      let amountHTML = "";
+      let extraMeta = "";
+      let cardCls = "border-teal-200/90 bg-white shadow-xs";
+
+      if (isPaid) {
+        cardCls = "border-slate-200 bg-slate-50/70";
+        amountHTML = `<div class="text-sm font-black text-slate-600">${amountLabel}</div>`;
+        actionBtn = `<button type="button" disabled class="shrink-0 px-3 py-1.5 rounded-xl bg-[#e57373] text-white font-extrabold text-[11px] opacity-95 cursor-not-allowed whitespace-nowrap">Đã thanh toán</button>`;
+        if (fee.txCode || fee.paidAt) {
+          extraMeta = `<div class="text-[10px] font-semibold text-slate-400 mt-1 truncate">Mã GD: <span class="font-mono text-slate-500">${fee.txCode || "—"}</span>${fee.paidAt ? " • " + fee.paidAt : ""}</div>`;
+        }
+      } else if (isWaived) {
+        cardCls = "border-slate-200 bg-slate-50/80";
+        amountHTML = `<div class="flex items-baseline gap-1.5"><span class="text-xs font-bold text-slate-400 line-through">${amountLabel}</span><span class="text-xs font-black text-emerald-700">0 VNĐ</span></div>`;
+        actionBtn = `<button type="button" disabled class="shrink-0 px-2.5 py-1.5 rounded-xl bg-slate-200 text-slate-600 font-extrabold text-[10px] cursor-not-allowed whitespace-nowrap">Miễn phí (Đã có vé tháng)</button>`;
+        extraMeta = `<div class="text-[10px] font-semibold text-emerald-700 mt-0.5">Tự động miễn phí lượt trong thời hạn vé tháng 12/2026</div>`;
+      } else {
+        amountHTML = `<div class="text-sm font-black text-[#005f69]">${amountLabel}</div>`;
+        actionBtn = `<button type="button" onclick="startPaymentForFee('${stu.mssv}', '${fee.id}')" class="shrink-0 px-3.5 py-1.5 rounded-xl bg-[#005f69] hover:bg-[#0d4a52] text-white font-extrabold text-[11px] shadow-sm transition active:scale-95 whitespace-nowrap">Thanh toán</button>`;
+      }
 
       return `
-        <div class="rounded-2xl border ${isPaid ? "border-slate-200 bg-slate-50/70" : "border-teal-200/90 bg-white shadow-xs"} p-3 space-y-2">
+        <div class="rounded-2xl border ${cardCls} p-3 space-y-2">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
-              <div class="text-xs font-extrabold text-slate-900 leading-snug">${fee.title}</div>
+              <div class="text-xs font-extrabold ${isWaived ? "text-slate-600" : "text-slate-900"} leading-snug">${fee.title}</div>
               <div class="text-[11px] font-medium text-slate-500 mt-0.5">${fee.location} • ${fee.period}</div>
             </div>
           </div>
           <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
             <div class="min-w-0">
-              <div class="text-sm font-black ${isPaid ? "text-slate-600" : "text-[#005f69]"}">${amountLabel}</div>
-              ${paidMeta}
+              ${amountHTML}
+              ${extraMeta}
             </div>
             ${actionBtn}
           </div>
@@ -4861,6 +4953,12 @@ function addDemoTurnParkingFee() {
   const stu = getViewedPaymentStudent();
   if (!stu) return;
 
+  if (hasPaidCurrentMonthlyPass(stu.mssv)) {
+    showStudentToast("Đã kích hoạt vé tháng 12/2026 — không phát sinh phí gửi xe theo lượt!", "info");
+    renderStudentPaymentList();
+    return;
+  }
+
   const list = ensureStudentDefaultFees(stu.mssv);
   const newFee = {
     id: `fee_${stu.mssv}_turn_${Date.now()}`,
@@ -4892,10 +4990,11 @@ function startPaymentForFee(mssv, feeId) {
   unlockAudioAndSpeech();
   const stu = students.find(s => s.mssv === mssv) || getViewedPaymentStudent();
   if (!stu) return;
+  reconcileMonthlyPassExemptionsForStudent(stu.mssv);
   const list = ensureStudentDefaultFees(stu.mssv);
-  const fee = list.find(f => f.id === feeId && f.status !== "paid");
+  const fee = list.find(f => f.id === feeId && f.status !== "paid" && f.status !== "waived");
   if (!fee) {
-    showStudentToast("Khoản phí này đã được thanh toán.", "neutral");
+    showStudentToast("Khoản phí này đã được thanh toán hoặc đã được miễn phí theo vé tháng.", "neutral");
     renderStudentPaymentList();
     return;
   }
@@ -5017,6 +5116,9 @@ function confirmSimulatedPaymentSuccess() {
   fee.status = "paid";
   fee.txCode = txCode;
   fee.paidAt = paidTime;
+
+  // Nếu vừa đóng Vé tháng 12/2026 -> tự động miễn phí toàn bộ khoản phí lượt 2.000đ chưa đóng trong tháng
+  const autoWaivedTurnCount = reconcileMonthlyPassExemptionsForStudent(stu.mssv);
   saveParkingFees();
 
   // Ghi nhận vào Nhật ký hoạt động / Lịch sử ra vào bên Admin với nhãn "Thanh toán"
@@ -5028,7 +5130,7 @@ function confirmSimulatedPaymentSuccess() {
     slot: txCode,
     status: "Thanh toán",
     badgeType: "payment",
-    detail: `Thanh toán ${formatVndDot(fee.amount)}đ • ${fee.title} (${activePaymentGateway} - Mô phỏng)`
+    detail: `Thanh toán ${formatVndDot(fee.amount)}đ • ${fee.title} (${activePaymentGateway} - Mô phỏng)${autoWaivedTurnCount > 0 ? ` • Tự động miễn ${autoWaivedTurnCount} phí lượt` : ""}`
   });
 
   const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
@@ -5042,7 +5144,10 @@ function confirmSimulatedPaymentSuccess() {
   playFeedbackBeep(true);
   updateStudentNotifBadgeUI();
   openPaymentView("step3");
-  showStudentToast(`✔ Thanh toán thành công ${formatVndDot(fee.amount)}đ (${fee.title})!`, "success");
+  const successToast = autoWaivedTurnCount > 0
+    ? `✔ Đã kích hoạt vé tháng 12/2026 & tự động miễn ${autoWaivedTurnCount} khoản phí lượt chưa đóng!`
+    : `✔ Thanh toán thành công ${formatVndDot(fee.amount)}đ (${fee.title})!`;
+  showStudentToast(successToast, "success");
 
   // Đồng bộ tức thì sang trang Admin (/admin) qua MQTT
   publishCloudSyncState({

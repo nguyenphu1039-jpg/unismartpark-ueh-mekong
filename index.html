@@ -281,19 +281,32 @@
               </div>
             </div>
 
-            <!-- Thông tin sinh viên đang tra cứu + Nút tạo phí lượt test demo -->
-            <div class="bg-teal-50/70 border border-teal-200/80 rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+            <!-- Thông tin sinh viên đang tra cứu + Trạng thái Vé tháng / Phí lượt -->
+            <div class="bg-teal-50/70 border border-teal-200/80 rounded-2xl p-3 space-y-2">
               <div class="min-w-0">
                 <div id="payment-owner-name" class="text-xs font-black text-[#005f69] truncate">Hồ Thị Mỹ Hường</div>
                 <div id="payment-owner-meta" class="text-[11px] font-semibold text-slate-600 truncate">MSSV: 31251570240 • 68A1-327.45</div>
               </div>
-              <button
-                type="button"
-                onclick="addDemoTurnParkingFee()"
-                class="shrink-0 px-2.5 py-1.5 rounded-xl bg-white hover:bg-teal-50 text-[#005f69] border border-teal-300 text-[11px] font-extrabold shadow-xs transition active:scale-95"
-              >
-                + Tạo phí gửi xe lượt (2.000đ)
-              </button>
+
+              <!-- Nhãn trạng thái Vé tháng 12/2026 -->
+              <div id="payment-monthly-status-badge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-orange-50 border border-orange-200 text-orange-800 text-[11px] font-extrabold leading-snug">
+                🎫 Chưa có vé tháng 12/2026 • Đang tính phí 2.000đ/lượt
+              </div>
+
+              <!-- Nút tạo phí lượt (chỉ hiện khi chưa có vé tháng 12/2026) hoặc Ghi chú miễn phí lượt -->
+              <div class="pt-0.5">
+                <button
+                  id="btn-add-demo-turn-fee"
+                  type="button"
+                  onclick="addDemoTurnParkingFee()"
+                  class="px-2.5 py-1.5 rounded-xl bg-white hover:bg-teal-50 text-[#005f69] border border-teal-300 text-[11px] font-extrabold shadow-xs transition active:scale-95"
+                >
+                  + Tạo phí gửi xe lượt (2.000đ)
+                </button>
+                <div id="payment-monthly-exempt-note" class="hidden text-[11px] italic font-semibold text-emerald-700">
+                  Không phát sinh phí lượt trong thời hạn vé tháng
+                </div>
+              </div>
             </div>
 
             <!-- Danh sách các khoản phí -->
@@ -932,6 +945,6 @@
   </div>
 
   <!-- Shared Application Logic (Versioned Cache-Busting) -->
-  <script src="app.js?v=20261201-1145"></script>
+  <script src="app.js?v=20261201-1208"></script>
 </body>
 </html>
