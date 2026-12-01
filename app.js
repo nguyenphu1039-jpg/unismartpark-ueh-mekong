@@ -109,6 +109,7 @@ const PARKING_ZONES_META = [
 const STORAGE_KEY_STUDENTS = "unismartpark_ueh_students_v3";
 const STORAGE_KEY_LOGS = "unismartpark_ueh_logs_v3";
 const STORAGE_KEY_BOOKINGS = "unismartpark_booking_requests_v4";
+const STORAGE_KEY_FEES = "unismartpark_payment_fees_v1";
 
 // ==========================================================================
 // 3. STATE QUẢN LÝ TOÀN HỆ THỐNG
@@ -186,13 +187,26 @@ let lastPublishedTimestamp = 0;
 let localBroadcastChannel = null;
 let lastSpokenEventId = "";
 
-// Activity Logs, Alerts & Booking Requests (2-Way Approval Workflow)
+// Activity Logs, Alerts, Booking Requests & Sandbox Payment State
 let activityLogs = [];
 let systemAlerts = [];
 let bookingRequests = [];
+let parkingFees = {}; // { [mssv]: [ { id, title, location, period, amount, status, feeType, monthTag, txCode, paidAt } ] }
 let currentHistoryStatusFilter = "all";
 let adminApprovalFilter = "pending";
 let studentHasUnreadHistoryUpdate = false;
+
+// Sandbox UEH Payment & VNPAY-QR Wizard State (Student Link /)
+let currentPaymentView = "list"; // "list" | "step1" | "step2" | "vnpay-method" | "vnpay-qr" | "step3"
+let paymentSearchMssv = "";
+let activePaymentStudentMssv = "";
+let activePaymentFeeId = null;
+let activePaymentTxCode = "";
+let activePaymentEmail = "";
+let activePaymentGateway = "VNPAY-QR";
+let activePaymentMethod = "App Ngân hàng và Ví điện tử (VNPAY-QR)";
+let vnpayCountdownSeconds = 15 * 60;
+let vnpayCountdownTimer = null;
 
 // ==========================================================================
 // 4. KHỞI TẠO HỆ THỐNG (INITIALIZATION - HỖ TRỢ ĐỘC LẬP 2 LINK: / VÀ /admin)
@@ -209,11 +223,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   loadDatabase();
   loadBookingRequests();
+  loadParkingFees();
   buildAllParkingZones();
   initDefaultLogsAndAlerts();
   kpiStats.totalIn = activityLogs.filter(l => l.badgeType === "in").length;
   kpiStats.totalOut = activityLogs.filter(l => l.badgeType === "out").length;
   loadFullStateSnapshotFromLocal();
+  ensureAllStudentsHaveDefaultFees();
   syncDerivedKPIStatsObject();
   populateZoneDropdown();
   populateStudentDropdowns();
@@ -232,6 +248,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (APP_ROLE === "student") {
     switchStudentTab("barcode");
     renderStudentParkingTab();
+    renderStudentPaymentTab();
     renderStudentBookingHistoryTab();
     renderStudentNotificationsTab();
     if (isFloodSimActive) {
@@ -462,6 +479,122 @@ function saveBookingRequests() {
   } catch (e) {}
 }
 
+function createDefaultFeesForStudent(mssv) {
+  return [
+    {
+      id: `fee_${mssv}_turn_today`,
+      title: "Thu phí gửi xe lượt (Xe máy)",
+      location: "Khu A - UEH Mekong",
+      period: "Hôm nay",
+      amount: 2000,
+      status: "unpaid",
+      feeType: "turn",
+      monthTag: "",
+      txCode: "",
+      paidAt: ""
+    },
+    {
+      id: `fee_${mssv}_m2026_12`,
+      title: "Gia hạn vé tháng giữ xe - Tháng 12/2026",
+      location: "Toàn khu UEH Mekong",
+      period: "2026",
+      amount: 50000,
+      status: "unpaid",
+      feeType: "monthly",
+      monthTag: "12/2026",
+      txCode: "",
+      paidAt: ""
+    },
+    {
+      id: `fee_${mssv}_m2026_11`,
+      title: "Phí vé tháng giữ xe - Tháng 11/2026",
+      location: "Toàn khu UEH Mekong",
+      period: "2026",
+      amount: 50000,
+      status: "paid",
+      feeType: "monthly",
+      monthTag: "11/2026",
+      txCode: `UEHPK261102-${String(mssv).slice(-5)}`,
+      paidAt: "08:15 - 02/11/2026"
+    },
+    {
+      id: `fee_${mssv}_m2026_10`,
+      title: "Phí vé tháng giữ xe - Tháng 10/2026",
+      location: "Toàn khu UEH Mekong",
+      period: "2026",
+      amount: 50000,
+      status: "paid",
+      feeType: "monthly",
+      monthTag: "10/2026",
+      txCode: `UEHPK261003-${String(mssv).slice(-5)}`,
+      paidAt: "09:05 - 03/10/2026"
+    }
+  ];
+}
+
+function ensureStudentDefaultFees(mssv) {
+  if (!mssv) return [];
+  if (!parkingFees || typeof parkingFees !== "object" || Array.isArray(parkingFees)) {
+    parkingFees = {};
+  }
+  if (!Array.isArray(parkingFees[mssv]) || parkingFees[mssv].length === 0) {
+    parkingFees[mssv] = createDefaultFeesForStudent(mssv);
+  }
+  return parkingFees[mssv];
+}
+
+function ensureAllStudentsHaveDefaultFees() {
+  if (!parkingFees || typeof parkingFees !== "object" || Array.isArray(parkingFees)) {
+    parkingFees = {};
+  }
+  students.forEach(s => {
+    if (s && s.mssv) ensureStudentDefaultFees(s.mssv);
+  });
+}
+
+function loadParkingFees() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_FEES);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        parkingFees = parsed;
+        ensureAllStudentsHaveDefaultFees();
+        return;
+      }
+    }
+  } catch (e) {}
+  parkingFees = {};
+  ensureAllStudentsHaveDefaultFees();
+}
+
+function saveParkingFees() {
+  try {
+    localStorage.setItem(STORAGE_KEY_FEES, JSON.stringify(parkingFees));
+  } catch (e) {}
+}
+
+function hasPaidCurrentMonthlyPass(mssv) {
+  const list = ensureStudentDefaultFees(mssv);
+  return list.some(f =>
+    f.status === "paid" &&
+    (f.monthTag === "12/2026" || (f.feeType === "monthly" && String(f.title || "").includes("12/2026")))
+  );
+}
+
+function getUnpaidFeeCountForStudent(mssv) {
+  const list = ensureStudentDefaultFees(mssv);
+  return list.filter(f => f.status !== "paid").length;
+}
+
+function formatVndComma(amount) {
+  return Number(amount || 0).toLocaleString("en-US");
+}
+
+function formatVndDot(amount) {
+  return Number(amount || 0).toLocaleString("vi-VN");
+}
+
 function buildFullSyncState(lastAction = null, scanEvent = null) {
   syncDerivedKPIStatsObject();
   return {
@@ -471,6 +604,7 @@ function buildFullSyncState(lastAction = null, scanEvent = null) {
     students: students,
     parkingZones: parkingZones,
     bookingRequests: bookingRequests.slice(0, 100),
+    parkingFees: parkingFees,
     kpiStats: { ...kpiStats },
     activityLogs: activityLogs.slice(0, 35),
     systemAlerts: systemAlerts.slice(0, 20),
@@ -484,6 +618,7 @@ function saveFullStateSnapshotToLocal(fullState) {
   try {
     localStorage.setItem(STORAGE_KEY_STUDENTS, JSON.stringify(students));
     localStorage.setItem(STORAGE_KEY_BOOKINGS, JSON.stringify(bookingRequests));
+    localStorage.setItem(STORAGE_KEY_FEES, JSON.stringify(parkingFees));
     localStorage.setItem("unismartpark_full_state_v3", JSON.stringify(fullState));
   } catch (e) {}
 }
@@ -497,6 +632,9 @@ function loadFullStateSnapshotFromLocal() {
       students = snap.students;
       parkingZones = snap.parkingZones;
       if (Array.isArray(snap.bookingRequests)) bookingRequests = snap.bookingRequests;
+      if (snap.parkingFees && typeof snap.parkingFees === "object" && !Array.isArray(snap.parkingFees)) {
+        parkingFees = snap.parkingFees;
+      }
       if (snap.version >= 4 && snap.kpiStats) {
         kpiStats.totalIn = Number(snap.kpiStats.totalIn) || 0;
         kpiStats.totalOut = Number(snap.kpiStats.totalOut) || 0;
@@ -537,6 +675,10 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
   students = payload.students;
   parkingZones = payload.parkingZones;
   if (Array.isArray(payload.bookingRequests)) bookingRequests = payload.bookingRequests;
+  if (payload.parkingFees && typeof payload.parkingFees === "object" && !Array.isArray(payload.parkingFees)) {
+    parkingFees = payload.parkingFees;
+  }
+  ensureAllStudentsHaveDefaultFees();
   if (payload.version >= 4 && payload.kpiStats) {
     kpiStats.totalIn = Number(payload.kpiStats.totalIn) || 0;
     kpiStats.totalOut = Number(payload.kpiStats.totalOut) || 0;
@@ -548,6 +690,7 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
 
   saveDatabase();
   saveBookingRequests();
+  saveParkingFees();
   try {
     localStorage.setItem("unismartpark_full_state_v3", JSON.stringify(payload));
   } catch (e) {}
@@ -557,8 +700,12 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
   if (APP_ROLE === "student") {
     renderMobileStudentApp();
     renderStudentParkingTab();
+    if (currentPaymentView === "list") {
+      renderStudentPaymentList();
+    }
     renderStudentBookingHistoryTab();
     renderStudentNotificationsTab();
+    updateStudentNotifBadgeUI();
   } else {
     updateWeatherWidgetUI();
     render20SlotGrid();
@@ -738,6 +885,17 @@ function applyCloudSyncState(payload, isFirstRetainedPacket = false) {
       } else if (APP_ROLE === "admin") {
         renderAdminBookingApprovalsUI();
       }
+    } else if (act.type === "payment_success") {
+      if (APP_ROLE === "admin") {
+        playFeedbackBeep(true);
+        const amountDisplay = formatVndDot(act.amount || 0);
+        showAdminKPIToast(`💳 Đã thu phí: ${act.studentName || "Sinh viên"} vừa thanh toán ${amountDisplay}đ (${act.feeTitle || "Phí giữ xe"})`);
+        renderRecentActivityTable();
+        renderStudentDatabaseTable();
+      } else if (APP_ROLE === "student") {
+        if (currentPaymentView === "list") renderStudentPaymentList();
+        updateStudentNotifBadgeUI();
+      }
     } else if (act.type === "flood_relocate") {
       dismissPushBanner();
       dismissStudentFloodModal();
@@ -793,8 +951,11 @@ function resetDefaultDatabaseAndSyncCloud() {
 function resetDefaultDatabase() {
   students = DEFAULT_STUDENTS.map(s => ({ ...s }));
   bookingRequests = [];
+  parkingFees = {};
+  ensureAllStudentsHaveDefaultFees();
   saveDatabase();
   saveBookingRequests();
+  saveParkingFees();
   isFloodSimActive = false;
   currentZoneId = "khu-a";
   buildAllParkingZones();
@@ -818,6 +979,8 @@ function resetDefaultDatabase() {
   renderAdminBookingApprovalsUI();
   renderMobileStudentApp();
   renderStudentParkingTab();
+  currentPaymentView = "list";
+  renderStudentPaymentTab();
   renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
   updateWeatherWidgetUI();
@@ -1550,6 +1713,8 @@ function clearAllSevenZonesToFree() {
   renderAdminBookingApprovalsUI();
   renderMobileStudentApp();
   renderStudentParkingTab();
+  currentPaymentView = "list";
+  renderStudentPaymentTab();
   renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
 
@@ -2259,6 +2424,24 @@ function onBarcodeScannedSuccess(rawCode, fromLiveCamera = false) {
       freeStudentSlot(student.mssv, targetSlotId);
 
       kpiStats.totalOut += 1;
+
+      // Tự động phát sinh phí gửi xe lượt (2.000đ) nếu sinh viên chưa đóng vé tháng hiện tại (12/2026)
+      if (!hasPaidCurrentMonthlyPass(student.mssv)) {
+        const feeList = ensureStudentDefaultFees(student.mssv);
+        feeList.unshift({
+          id: `fee_${student.mssv}_checkout_${Date.now()}`,
+          title: `Thu phí gửi xe lượt - Ô ${targetSlotId}`,
+          location: `${cleanZoneName} - UEH Mekong`,
+          period: "Hôm nay",
+          amount: 2000,
+          status: "unpaid",
+          feeType: "turn",
+          monthTag: "",
+          txCode: "",
+          paidAt: ""
+        });
+        saveParkingFees();
+      }
 
       addActivityLog({
         vehicle: student.loaiXe || "Xe máy",
@@ -3256,6 +3439,8 @@ function toggleFloodSimulation() {
   renderAdminBookingApprovalsUI();
   renderMobileStudentApp();
   renderStudentParkingTab();
+  currentPaymentView = "list";
+  renderStudentPaymentTab();
   renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
 
@@ -3442,10 +3627,14 @@ function populateStudentDropdowns() {
 
 function onSwitchMobileStudent(mssv) {
   currentMobileStudentMssv = mssv;
+  paymentSearchMssv = mssv;
   studentSelectedFreeSlotCode = null;
   studentHasUnreadHistoryUpdate = false;
+  stopVnpayCountdown();
+  currentPaymentView = "list";
   renderMobileStudentApp();
   renderStudentParkingTab();
+  renderStudentPaymentTab();
   renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
 }
@@ -3495,11 +3684,17 @@ function switchStudentTab(tabName) {
   const aliasMap = {
     card: "barcode",
     scan: "barcode",
-    parking: "booking"
+    parking: "booking",
+    pay: "payment",
+    fees: "payment"
   };
   const targetTab = aliasMap[tabName] || tabName;
-  const validTabs = ["barcode", "booking", "history", "alerts"];
+  const validTabs = ["barcode", "booking", "payment", "history", "alerts"];
   if (!validTabs.includes(targetTab)) return;
+
+  if (currentStudentTab === "payment" && targetTab !== "payment") {
+    stopVnpayCountdown();
+  }
 
   currentStudentTab = targetTab;
   if (targetTab === "history") {
@@ -3519,9 +3714,9 @@ function switchStudentTab(tabName) {
     }
     if (navBtn) {
       if (t === targetTab) {
-        navBtn.className = "relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl bg-teal-50 text-[#005f69] font-extrabold text-[11px] transition";
+        navBtn.className = "relative flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl bg-teal-50 text-[#005f69] font-extrabold text-[10px] transition";
       } else {
-        navBtn.className = "relative flex flex-col items-center justify-center gap-1 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-[11px] transition";
+        navBtn.className = "relative flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl text-slate-500 hover:bg-slate-50 font-medium text-[10px] transition";
       }
     }
   });
@@ -3536,6 +3731,8 @@ function switchStudentTab(tabName) {
     renderStudentParkingTab();
   } else if (targetTab === "barcode") {
     renderMobileStudentApp();
+  } else if (targetTab === "payment") {
+    renderStudentPaymentTab();
   } else if (targetTab === "history") {
     renderStudentBookingHistoryTab();
   } else if (targetTab === "alerts") {
@@ -3564,6 +3761,17 @@ function updateStudentNotifBadgeUI() {
       countBadge.classList.remove("hidden");
     } else {
       countBadge.classList.add("hidden");
+    }
+  }
+
+  const paymentBadge = document.getElementById("mobile-payment-unpaid-badge");
+  if (paymentBadge) {
+    const unpaidCount = getUnpaidFeeCountForStudent(currentMobileStudentMssv);
+    if (unpaidCount > 0) {
+      paymentBadge.textContent = String(unpaidCount);
+      paymentBadge.classList.remove("hidden");
+    } else {
+      paymentBadge.classList.add("hidden");
     }
   }
 
@@ -4048,6 +4256,8 @@ function cancelStudentReservation(reqId = null) {
   playFeedbackBeep(true);
   renderMobileStudentApp();
   renderStudentParkingTab();
+  currentPaymentView = "list";
+  renderStudentPaymentTab();
   renderStudentBookingHistoryTab();
   renderStudentNotificationsTab();
   showStudentToast(`Đã hủy đặt chỗ Ô ${oldSlot} — Ô đã được giải phóng về Trống`, "neutral");
@@ -4459,6 +4669,400 @@ function renderAdminBookingApprovalsUI() {
   }).join("");
 
   if (window.lucide) lucide.createIcons();
+}
+
+// ==========================================================================
+// 13C. CỔNG THANH TOÁN PHÍ GIỮ XE MÔ PHỎNG (UEH PAYMENT & VNPAY-QR SANDBOX)
+// ==========================================================================
+function generateDefaultStudentEmail(stu) {
+  if (!stu) return "sinhvien@st.ueh.edu.vn";
+  const parts = String(stu.hoTen || "sv")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/gi, "d")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const lastWord = parts.length > 0 ? parts[parts.length - 1] : "sv";
+  return `${lastWord}.${stu.mssv}@st.ueh.edu.vn`;
+}
+
+function generateUehTxCode() {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  const seq = String(Math.floor(100 + Math.random() * 900)).padStart(5, "0");
+  return `UEHPK${yy}${mm}${dd}-${seq}`;
+}
+
+function stopVnpayCountdown() {
+  if (vnpayCountdownTimer) {
+    clearInterval(vnpayCountdownTimer);
+    vnpayCountdownTimer = null;
+  }
+}
+
+function updateVnpayCountdownDisplay() {
+  const mins = Math.floor(Math.max(0, vnpayCountdownSeconds) / 60);
+  const secs = Math.max(0, vnpayCountdownSeconds) % 60;
+  const minEl = document.getElementById("vnpay-countdown-min");
+  const secEl = document.getElementById("vnpay-countdown-sec");
+  if (minEl) minEl.textContent = String(mins).padStart(2, "0");
+  if (secEl) secEl.textContent = String(secs).padStart(2, "0");
+}
+
+function startVnpayCountdown() {
+  stopVnpayCountdown();
+  vnpayCountdownSeconds = 15 * 60;
+  updateVnpayCountdownDisplay();
+  vnpayCountdownTimer = setInterval(() => {
+    vnpayCountdownSeconds -= 1;
+    updateVnpayCountdownDisplay();
+    if (vnpayCountdownSeconds <= 0) {
+      stopVnpayCountdown();
+      showStudentToast("Phiên thanh toán mô phỏng đã hết thời gian (15:00). Vui lòng thử lại.", "neutral");
+      openPaymentView("step2");
+    }
+  }, 1000);
+}
+
+function openPaymentView(viewName) {
+  const views = ["list", "step1", "step2", "vnpay-method", "vnpay-qr", "step3"];
+  const target = views.includes(viewName) ? viewName : "list";
+  if (target !== "vnpay-qr") {
+    stopVnpayCountdown();
+  }
+  currentPaymentView = target;
+
+  views.forEach(v => {
+    const el = document.getElementById(`payment-view-${v}`);
+    if (!el) return;
+    if (v === target) el.classList.remove("hidden");
+    else el.classList.add("hidden");
+  });
+
+  if (target === "vnpay-qr") {
+    startVnpayCountdown();
+  }
+
+  // Cuộn mượt lên đầu khung Mobile khi chuyển bước thanh toán (chỉ khi đang ở Tab Thanh toán)
+  if (currentStudentTab === "payment") {
+    const mainScroll = document.querySelector("main");
+    if (mainScroll && typeof mainScroll.scrollTo === "function") {
+      mainScroll.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+  if (window.lucide) lucide.createIcons();
+}
+
+function getViewedPaymentStudent() {
+  const targetMssv = paymentSearchMssv || currentMobileStudentMssv;
+  return students.find(s => s.mssv === targetMssv) || students.find(s => s.mssv === currentMobileStudentMssv) || students[0] || null;
+}
+
+function renderStudentPaymentTab() {
+  if (!paymentSearchMssv) {
+    paymentSearchMssv = currentMobileStudentMssv;
+  }
+  renderStudentPaymentList();
+  openPaymentView(currentPaymentView || "list");
+}
+
+function renderStudentPaymentList() {
+  const stu = getViewedPaymentStudent();
+  if (!stu) return;
+
+  const searchInput = document.getElementById("payment-search-mssv");
+  if (searchInput && document.activeElement !== searchInput) {
+    searchInput.value = stu.mssv;
+  }
+
+  const ownerNameEl = document.getElementById("payment-owner-name");
+  const ownerMetaEl = document.getElementById("payment-owner-meta");
+  const unpaidPill = document.getElementById("payment-unpaid-summary-pill");
+  const listEl = document.getElementById("student-payment-fee-list");
+
+  const fees = ensureStudentDefaultFees(stu.mssv);
+  const unpaidCount = fees.filter(f => f.status !== "paid").length;
+
+  if (ownerNameEl) ownerNameEl.textContent = stu.hoTen;
+  if (ownerMetaEl) ownerMetaEl.textContent = `MSSV: ${stu.mssv} • ${stu.bienSo}`;
+  if (unpaidPill) {
+    if (unpaidCount > 0) {
+      unpaidPill.textContent = `${unpaidCount} chưa đóng`;
+      unpaidPill.className = "px-2.5 py-1 rounded-xl bg-orange-50 text-[#f26f21] border border-orange-200 text-[11px] font-extrabold shrink-0";
+    } else {
+      unpaidPill.textContent = "Đã đóng đủ ✓";
+      unpaidPill.className = "px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold shrink-0";
+    }
+  }
+
+  if (listEl) {
+    listEl.innerHTML = fees.map(fee => {
+      const isPaid = fee.status === "paid";
+      const amountLabel = `${formatVndComma(fee.amount)} VNĐ`;
+      const actionBtn = isPaid
+        ? `<button type="button" disabled class="shrink-0 px-3 py-1.5 rounded-xl bg-[#e57373] text-white font-extrabold text-[11px] opacity-95 cursor-not-allowed whitespace-nowrap">Đã thanh toán</button>`
+        : `<button type="button" onclick="startPaymentForFee('${stu.mssv}', '${fee.id}')" class="shrink-0 px-3.5 py-1.5 rounded-xl bg-[#005f69] hover:bg-[#0d4a52] text-white font-extrabold text-[11px] shadow-sm transition active:scale-95 whitespace-nowrap">Thanh toán</button>`;
+
+      const paidMeta = isPaid && (fee.txCode || fee.paidAt)
+        ? `<div class="text-[10px] font-semibold text-slate-400 mt-1 truncate">Mã GD: <span class="font-mono text-slate-500">${fee.txCode || "—"}</span>${fee.paidAt ? " • " + fee.paidAt : ""}</div>`
+        : "";
+
+      return `
+        <div class="rounded-2xl border ${isPaid ? "border-slate-200 bg-slate-50/70" : "border-teal-200/90 bg-white shadow-xs"} p-3 space-y-2">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-xs font-extrabold text-slate-900 leading-snug">${fee.title}</div>
+              <div class="text-[11px] font-medium text-slate-500 mt-0.5">${fee.location} • ${fee.period}</div>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+            <div class="min-w-0">
+              <div class="text-sm font-black ${isPaid ? "text-slate-600" : "text-[#005f69]"}">${amountLabel}</div>
+              ${paidMeta}
+            </div>
+            ${actionBtn}
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  updateStudentNotifBadgeUI();
+  if (window.lucide) lucide.createIcons();
+}
+
+function searchStudentPaymentByMssv() {
+  const inputEl = document.getElementById("payment-search-mssv");
+  const query = inputEl ? String(inputEl.value || "").trim() : "";
+  if (!query) {
+    paymentSearchMssv = currentMobileStudentMssv;
+    renderStudentPaymentList();
+    return;
+  }
+
+  const found = students.find(s => s.mssv === query) || students.find(s => s.mssv.includes(query));
+  if (!found) {
+    showStudentToast(`Không tìm thấy MSSV "${query}" trong danh sách sinh viên UEH Mekong.`, "error");
+    return;
+  }
+
+  paymentSearchMssv = found.mssv;
+  renderStudentPaymentList();
+  showStudentToast(`Đang hiển thị khoản thu của ${found.hoTen} (${found.mssv})`, "info");
+}
+
+function addDemoTurnParkingFee() {
+  unlockAudioAndSpeech();
+  const stu = getViewedPaymentStudent();
+  if (!stu) return;
+
+  const list = ensureStudentDefaultFees(stu.mssv);
+  const newFee = {
+    id: `fee_${stu.mssv}_turn_${Date.now()}`,
+    title: "Thu phí gửi xe lượt (Xe máy)",
+    location: "Khu A - UEH Mekong",
+    period: "Hôm nay",
+    amount: 2000,
+    status: "unpaid",
+    feeType: "turn",
+    monthTag: "",
+    txCode: "",
+    paidAt: ""
+  };
+
+  list.unshift(newFee);
+  saveParkingFees();
+  renderStudentPaymentList();
+  showStudentToast("Đã tạo thêm khoản phí gửi xe lượt (2.000đ) để demo thanh toán!", "info");
+
+  publishCloudSyncState({
+    type: "fee_added",
+    studentMssv: stu.mssv,
+    feeId: newFee.id,
+    amount: newFee.amount
+  });
+}
+
+function startPaymentForFee(mssv, feeId) {
+  unlockAudioAndSpeech();
+  const stu = students.find(s => s.mssv === mssv) || getViewedPaymentStudent();
+  if (!stu) return;
+  const list = ensureStudentDefaultFees(stu.mssv);
+  const fee = list.find(f => f.id === feeId && f.status !== "paid");
+  if (!fee) {
+    showStudentToast("Khoản phí này đã được thanh toán.", "neutral");
+    renderStudentPaymentList();
+    return;
+  }
+
+  activePaymentStudentMssv = stu.mssv;
+  activePaymentFeeId = fee.id;
+  activePaymentTxCode = "";
+  activePaymentEmail = generateDefaultStudentEmail(stu);
+
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+
+  setTxt("pay-s1-fee-summary", fee.title);
+  setTxt("pay-s1-fee-amount", `${formatVndComma(fee.amount)} VNĐ`);
+  setVal("pay-s1-code", `PK_${stu.mssv}`);
+  setVal("pay-s1-name", stu.hoTen);
+  setVal("pay-s1-plate", stu.bienSo);
+  setVal("pay-s1-email", activePaymentEmail);
+
+  openPaymentView("step1");
+}
+
+function proceedToPaymentStep2() {
+  unlockAudioAndSpeech();
+  const stu = students.find(s => s.mssv === activePaymentStudentMssv);
+  if (!stu) { backToPaymentFeeList(); return; }
+  const list = ensureStudentDefaultFees(stu.mssv);
+  const fee = list.find(f => f.id === activePaymentFeeId);
+  if (!fee) { backToPaymentFeeList(); return; }
+
+  const emailEl = document.getElementById("pay-s1-email");
+  const enteredEmail = emailEl ? String(emailEl.value || "").trim() : "";
+  activePaymentEmail = enteredEmail || generateDefaultStudentEmail(stu);
+  if (!activePaymentTxCode) {
+    activePaymentTxCode = generateUehTxCode();
+  }
+
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt("pay-s2-txid", `${activePaymentTxCode} (ghi lại để tiện tra cứu)`);
+  setTxt("pay-s2-code", `PK_${stu.mssv}`);
+  setTxt("pay-s2-name", stu.hoTen);
+  setTxt("pay-s2-title", fee.title);
+  setTxt("pay-s2-amount", formatVndDot(fee.amount));
+  setTxt("pay-s2-note", `${activePaymentEmail} - ${stu.bienSo}`);
+
+  // Checkbox bắt buộc mặc định chưa tick
+  const chk = document.getElementById("pay-s2-agree-checkbox");
+  if (chk) chk.checked = false;
+  const wrap = document.getElementById("pay-s2-agree-wrap");
+  if (wrap) wrap.className = "flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer transition";
+
+  openPaymentView("step2");
+}
+
+function onPaymentAgreeCheckboxChange() {
+  const chk = document.getElementById("pay-s2-agree-checkbox");
+  const wrap = document.getElementById("pay-s2-agree-wrap");
+  if (chk && chk.checked && wrap) {
+    wrap.className = "flex items-start gap-2.5 p-2.5 rounded-xl bg-teal-50/70 border border-[#005f69] cursor-pointer transition";
+  }
+}
+
+function selectPaymentGateway(gatewayName) {
+  unlockAudioAndSpeech();
+  const chk = document.getElementById("pay-s2-agree-checkbox");
+  const wrap = document.getElementById("pay-s2-agree-wrap");
+  if (!chk || !chk.checked) {
+    if (wrap) {
+      wrap.className = "flex items-start gap-2.5 p-2.5 rounded-xl bg-red-50 border-2 border-red-400 cursor-pointer transition";
+    }
+    showStudentToast("Vui lòng tích chọn cam kết tuân thủ quy định UEH trước khi chọn cổng thanh toán!", "error");
+    return;
+  }
+
+  activePaymentGateway = gatewayName || "VNPAY-QR";
+  const subEl = document.getElementById("pay-s4-gateway-subtitle");
+  if (subEl) subEl.textContent = `Cổng đã chọn: ${activePaymentGateway}`;
+
+  openPaymentView("vnpay-method");
+}
+
+function selectVnpayMethod(methodName) {
+  unlockAudioAndSpeech();
+  const stu = students.find(s => s.mssv === activePaymentStudentMssv);
+  if (!stu) { backToPaymentFeeList(); return; }
+  const list = ensureStudentDefaultFees(stu.mssv);
+  const fee = list.find(f => f.id === activePaymentFeeId);
+  if (!fee) { backToPaymentFeeList(); return; }
+
+  activePaymentMethod = methodName || "App Ngân hàng và Ví điện tử (VNPAY-QR)";
+  const amountText = `${formatVndDot(fee.amount)} VND`;
+
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt("vnpay-qr-amount-big", amountText);
+  setTxt("vnpay-qr-order-val", amountText);
+  setTxt("vnpay-qr-txid", activePaymentTxCode);
+
+  openPaymentView("vnpay-qr");
+}
+
+function cancelSimulatedPayment() {
+  stopVnpayCountdown();
+  showStudentToast("Đã hủy giao dịch thanh toán mô phỏng.", "neutral");
+  openPaymentView("step2");
+}
+
+function confirmSimulatedPaymentSuccess() {
+  unlockAudioAndSpeech();
+  stopVnpayCountdown();
+
+  const stu = students.find(s => s.mssv === activePaymentStudentMssv);
+  if (!stu) { backToPaymentFeeList(); return; }
+  const list = ensureStudentDefaultFees(stu.mssv);
+  const fee = list.find(f => f.id === activePaymentFeeId);
+  if (!fee) { backToPaymentFeeList(); return; }
+
+  const paidTime = getFormattedNowShort();
+  const txCode = activePaymentTxCode || generateUehTxCode();
+  fee.status = "paid";
+  fee.txCode = txCode;
+  fee.paidAt = paidTime;
+  saveParkingFees();
+
+  // Ghi nhận vào Nhật ký hoạt động / Lịch sử ra vào bên Admin với nhãn "Thanh toán"
+  addActivityLog({
+    vehicle: stu.loaiXe || "Xe máy",
+    plate: stu.bienSo,
+    studentName: stu.hoTen,
+    mssv: stu.mssv,
+    slot: txCode,
+    status: "Thanh toán",
+    badgeType: "payment",
+    detail: `Thanh toán ${formatVndDot(fee.amount)}đ • ${fee.title} (${activePaymentGateway} - Mô phỏng)`
+  });
+
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt("pay-s3-txid", txCode);
+  setTxt("pay-s3-name", stu.hoTen);
+  setTxt("pay-s3-mssv", stu.mssv);
+  setTxt("pay-s3-title", fee.title);
+  setTxt("pay-s3-amount", `${formatVndComma(fee.amount)} VNĐ`);
+  setTxt("pay-s3-time", paidTime);
+
+  playFeedbackBeep(true);
+  updateStudentNotifBadgeUI();
+  openPaymentView("step3");
+  showStudentToast(`✔ Thanh toán thành công ${formatVndDot(fee.amount)}đ (${fee.title})!`, "success");
+
+  // Đồng bộ tức thì sang trang Admin (/admin) qua MQTT
+  publishCloudSyncState({
+    type: "payment_success",
+    studentMssv: stu.mssv,
+    studentName: stu.hoTen,
+    feeId: fee.id,
+    feeTitle: fee.title,
+    amount: fee.amount,
+    txCode: txCode,
+    gateway: activePaymentGateway
+  });
+}
+
+function backToPaymentFeeList() {
+  stopVnpayCountdown();
+  activePaymentFeeId = null;
+  activePaymentTxCode = "";
+  openPaymentView("list");
+  renderStudentPaymentList();
 }
 
 function renderStudentNotificationsTab() {
@@ -5259,12 +5863,13 @@ function getSlotAndZoneDisplayForLog(slotText) {
 }
 
 function setHistoryStatusFilter(filterKey) {
-  currentHistoryStatusFilter = ["all", "in", "out", "reserved", "alert"].includes(filterKey) ? filterKey : "all";
+  currentHistoryStatusFilter = ["all", "in", "out", "reserved", "payment", "alert"].includes(filterKey) ? filterKey : "all";
   const filterStyles = {
     all: { active: "bg-[#005f69] text-white shadow-sm", idle: "bg-white hover:bg-slate-100 text-slate-700 border border-slate-200" },
     in: { active: "bg-emerald-600 text-white shadow-sm", idle: "bg-white hover:bg-emerald-50 text-slate-700 border border-slate-200" },
     out: { active: "bg-blue-600 text-white shadow-sm", idle: "bg-white hover:bg-blue-50 text-slate-700 border border-slate-200" },
     reserved: { active: "bg-[#f26f21] text-white shadow-sm", idle: "bg-white hover:bg-orange-50 text-slate-700 border border-slate-200" },
+    payment: { active: "bg-teal-700 text-white shadow-sm", idle: "bg-white hover:bg-teal-50 text-slate-700 border border-slate-200" },
     alert: { active: "bg-red-600 text-white shadow-sm", idle: "bg-white hover:bg-red-50 text-slate-700 border border-slate-200" }
   };
 
@@ -5353,6 +5958,9 @@ function renderRecentActivityTable() {
     }
     if (log.badgeType === "reserved") {
       return `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-orange-100 text-[#f26f21]"><span class="w-1.5 h-1.5 rounded-full bg-[#f26f21]"></span>${log.status}</span>`;
+    }
+    if (log.badgeType === "payment") {
+      return `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-teal-100 text-[#005f69]"><span class="w-1.5 h-1.5 rounded-full bg-[#005f69]"></span>${log.status}</span>`;
     }
     return `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-700"><span class="w-1.5 h-1.5 rounded-full bg-red-600"></span>${log.status}</span>`;
   };
@@ -5521,6 +6129,11 @@ function renderStudentDatabaseTable() {
       ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-orange-100 text-[#f26f21]">Đặt trước</span>`
       : `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">${stu.trangThaiGui || "Chưa gửi"}</span>`;
 
+    const hasMonthlyPass = hasPaidCurrentMonthlyPass(stu.mssv);
+    const feeBadge = hasMonthlyPass
+      ? `<span class="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-700 border border-emerald-200 whitespace-nowrap">Vé tháng: Đã đóng</span>`
+      : `<span class="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">Thu theo lượt</span>`;
+
     return `
       <tr class="hover:bg-slate-50 transition">
         <td class="py-2.5 px-3 font-bold text-slate-500">${rowNum + 1}</td>
@@ -5530,7 +6143,7 @@ function renderStudentDatabaseTable() {
         <td class="py-2.5 px-3 font-mono font-bold text-[#005f69]">${stu.bienSo}</td>
         <td class="py-2.5 px-3 font-semibold text-slate-700">${stu.dongXe} <span class="text-slate-400">(${stu.loaiXe || "Xe máy"})</span></td>
         <td class="py-2.5 px-3 font-black text-[#f26f21]">${stu.oDo || "—"}</td>
-        <td class="py-2.5 px-3">${statusBadge}</td>
+        <td class="py-2.5 px-3"><div class="flex flex-col items-start">${statusBadge}${feeBadge}</div></td>
         <td class="py-2.5 px-3">
           <button onclick="openStudentBarcodeByIndex(${idx})" class="bg-teal-50 hover:bg-teal-100 text-[#005f69] border border-teal-200 font-bold text-[11px] px-2.5 py-1 rounded-lg flex items-center gap-1">
             <i data-lucide="barcode" class="w-3.5 h-3.5"></i> Mã vạch
